@@ -4,6 +4,33 @@ import type { AuditSummary, PageAuditRecord, AuditIssue, IssueSeverity } from '.
 import type { RegressionComparison } from '../baseline/regression-tracker.js';
 
 export const HTML_REPORT_CONTENT_TYPE = 'text/html';
+export const CSV_REPORT_CONTENT_TYPE = 'text/csv';
+
+const CSV_HEADERS = [
+  'severity', 'ruleId', 'category', 'url', 'message', 'evidence', 'recommendation', 'fingerprint',
+] as const;
+
+export function generateCsvReportString(
+  allIssuesWithUrls: Array<{ issue: AuditIssue; url: string }>,
+): string {
+  const rows = allIssuesWithUrls.map(({ issue, url }) => [
+    issue.severity,
+    issue.ruleId,
+    issue.category,
+    url,
+    issue.message,
+    issue.evidence,
+    issue.recommendation,
+    issue.fingerprint,
+  ].map(csvCell).join(','));
+  return `${CSV_HEADERS.join(',')}\n${rows.join('\n')}${rows.length > 0 ? '\n' : ''}`;
+}
+
+function csvCell(value: unknown): string {
+  let text = String(value ?? '').replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  if (/^\s*[=+@-]/.test(text)) text = `'${text}`;
+  return `"${text.replaceAll('"', '""')}"`;
+}
 
 export function generateDeterministicAgentSummary(
   pagesAudited: number,
@@ -273,6 +300,7 @@ export async function saveReportsAndSummary(
   allIssuesWithUrls: Array<{ issue: AuditIssue; url: string }>,
   generateHtmlReport: boolean,
   generatePdfReport: boolean,
+  generateCsvReport: boolean,
 ): Promise<AuditSummary> {
   const store = await Actor.openKeyValueStore();
   const dataset = await Actor.openDataset();
@@ -321,6 +349,12 @@ export async function saveReportsAndSummary(
     const pdf = await generatePdfReportBuffer(summary, pageRecords, allIssuesWithUrls);
     await store.setValue('report.pdf', Buffer.from(pdf), { contentType: 'application/pdf' });
     summary.reports.pdfReportUrl = store.getPublicUrl('report.pdf');
+  }
+
+  if (generateCsvReport) {
+    const csv = generateCsvReportString(allIssuesWithUrls);
+    await store.setValue('issues.csv', csv, { contentType: CSV_REPORT_CONTENT_TYPE });
+    summary.reports.csvReportUrl = store.getPublicUrl('issues.csv');
   }
 
   await store.setValue('OUTPUT', summary);

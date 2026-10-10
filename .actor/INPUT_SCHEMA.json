@@ -1,5 +1,6 @@
 {
-  "title": "Website SEO, Health & Broken Link Auditor Input Schema",
+  "title": "Website SEO Audit & Broken Link Monitor Input",
+  "description": "Audit an authorized website, compare technical SEO findings with a private baseline, and generate client-ready JSON, HTML, PDF, and CSV reports.",
   "type": "object",
   "schemaVersion": 1,
   "properties": {
@@ -109,6 +110,13 @@
       "description": "Generate a downloadable PDF audit report saved in the Key-Value Store.",
       "default": false,
       "prefill": false
+    },
+    "generateCsvReport": {
+      "title": "Generate Spreadsheet-Ready CSV Report",
+      "type": "boolean",
+      "description": "Generate a formula-safe CSV file containing every prioritized issue, its evidence, and the recommended fix.",
+      "default": true,
+      "prefill": true
     },
     "failOnSeverity": {
       "title": "Fail Run on Issue Severity Threshold",

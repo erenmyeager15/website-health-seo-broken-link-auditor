@@ -1,8 +1,28 @@
-# Website SEO, Health & Broken Link Auditor
+# Website SEO Audit & Broken Link Monitor — Technical QA Reports
 
-Audit an authorized website for technical SEO, broken links, redirect chains, indexability, sitemap coverage, TLS certificate status, security headers, and prior-run regressions.
+Find what broke, what changed, and what to fix next on a website you own or are authorized to audit. Crawl technical SEO and link health, compare a clean run with its private baseline, and deliver evidence-backed JSON, HTML, PDF, and spreadsheet-ready CSV reports.
 
-This Actor is HTTP-only. It uses Crawlee `BasicCrawler`, a bounded HTTP client, and Cheerio. It does not run Chromium or execute page JavaScript.
+Built for US agencies, SEO consultants, site owners, engineering teams, and AI workflows that need repeatable audits rather than another one-time score.
+
+## Why teams choose this auditor
+
+- **Regression monitoring:** comparable repeat runs separate new, resolved, unchanged, and materially changed findings.
+- **Actionable evidence:** every finding includes severity, rule, affected URL, evidence, recommendation, and a stable fingerprint.
+- **More than on-page SEO:** verify broken links, redirects, robots.txt, sitemaps, indexability, TLS certificates, and selected security headers in one bounded audit.
+- **Client-ready delivery:** produce a self-contained HTML report, optional PDF, formula-safe CSV issue list, structured dataset, and deterministic AI-ready summary.
+- **CI and release gates:** fail a run on `error` or `critical` findings after preserving the audit output.
+- **Cost control:** cap pages, depth, links, external checks, PageSpeed attempts, and total run spend.
+- **Security-first operation:** block private infrastructure and unsafe redirects, enforce robots.txt, and require authorization for real targets.
+
+The Actor is HTTP-only. It uses Crawlee `BasicCrawler`, a bounded HTTP client, and Cheerio. It does not run Chromium or execute page JavaScript.
+
+## High-value US workflows
+
+1. **Agency client retainers:** schedule the same authorized site and baseline key, then send HTML/PDF reports and CSV fix queues.
+2. **Website migrations:** compare redirect, canonical, indexability, sitemap, and broken-link changes before and after release.
+3. **Engineering release gates:** use `OUTPUT.ciPassed` and severity thresholds in CI/CD or AI-agent workflows.
+4. **SEO operations:** prioritize evidence-backed page fixes instead of manually combining several crawlers.
+5. **Security hygiene reviews:** monitor TLS expiry and selected response headers alongside SEO health without claiming a penetration test.
 
 ## Start with the Safe Demo
 
@@ -48,7 +68,8 @@ The Store prefill uses one lightweight page:
   "includePerformance": false,
   "compareWithPreviousRun": false,
   "generateHtmlReport": true,
-  "generatePdfReport": false
+  "generatePdfReport": false,
+  "generateCsvReport": true
 }
 ```
 
@@ -86,6 +107,7 @@ For any real website, set `confirmAuthorizedUse` to `true` only after confirming
 | `baselineKey` | empty | 48 safe characters | Optional baseline-store suffix |
 | `generateHtmlReport` | `true` | - | Save escaped `report.html` |
 | `generatePdfReport` | `false` | - | Save a real `application/pdf` file at `report.pdf` |
+| `generateCsvReport` | `true` | - | Save a formula-safe prioritized issue list at `issues.csv` |
 | `failOnSeverity` | `none` | `none`, `error`, `critical` | Optional CI failure threshold |
 
 Run limits are also constrained by the user's maximum cost. If the budget cannot cover one paid page event, the Actor stops before crawling.
@@ -146,8 +168,9 @@ The default Key-Value Store may contain:
 - `OUTPUT`: machine-readable run summary and artifact links
 - `report.html`: escaped self-contained report with a restrictive Content Security Policy
 - `report.pdf`: generated PDF when requested
+- `issues.csv`: formula-safe issue, evidence, and recommendation export when enabled
 
-The output schema links the dataset and summary for API, MCP, and AI-agent workflows.
+The output schema links the dataset, summary, and reports for API, MCP, spreadsheet, and AI-agent workflows.
 
 ## Regression Tracking
 

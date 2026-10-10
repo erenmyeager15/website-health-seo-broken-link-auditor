@@ -13,7 +13,7 @@ The Actor is an HTTP-only auditor built with Crawlee `BasicCrawler`, a bounded c
 - **Audit Rules Engine (`rules-engine.ts`)**: Evaluates 15+ evidence-based technical SEO, broken link, redirect loop, Open Graph, structured data syntax, image accessibility, mixed content, TLS validity/expiry, and security header checks. Generates stable SHA-256 issue fingerprints.
 - **PageSpeed & Baseline Layer (`pagespeed.ts`, `regression-tracker.ts`)**: Optionally runs Google PageSpeed Insights while redacting API keys (`[REDACTED_API_KEY]`). Persists minimized issue fingerprints across runs inside the Key-Value Store (`loadBaseline`/`saveBaseline`) to calculate exact `newIssues`, `resolvedIssues`, `unchangedIssues`, and `materiallyChangedIssues`.
 - **Atomic PPE Billing Layer (`charging.ts`)**: Atomically charges `page-audited` exact events when useful page data records are pushed. Never charges for blocked (`401, 403, 429, 451`), skipped, duplicate, or synthetic records. Stops cleanly when spending limits are reached.
-- **Reporting & Summary Layer (`reporter.ts`)**: Generates deterministic agent summary text (without calling an LLM), self-contained interactive HTML audit reports (`report.html`), and structured JSON summaries linked to the dataset and Key-Value store.
+- **Reporting & Summary Layer (`reporter.ts`)**: Generates deterministic agent summary text (without calling an LLM), self-contained interactive HTML audit reports (`report.html`), optional PDF reports, formula-safe CSV issue queues (`issues.csv`), and structured JSON summaries linked to the dataset and Key-Value store.
 
 ---
 

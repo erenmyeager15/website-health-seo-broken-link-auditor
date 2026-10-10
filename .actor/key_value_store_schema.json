@@ -1,7 +1,7 @@
 {
   "actorKeyValueStoreSchemaVersion": 1,
-  "title": "Audit reports and baseline data",
-  "description": "Structured summary, optional reports, and internal regression baselines produced by the audit.",
+  "title": "SEO audit reports and baseline data",
+  "description": "Structured summary, client-ready reports, and internal regression baselines produced by the authorized audit.",
   "collections": {
     "summary": {
       "title": "Audit summary",
@@ -20,6 +20,12 @@
       "description": "Optional generated PDF audit report.",
       "key": "report.pdf",
       "contentTypes": ["application/pdf"]
+    },
+    "csvReport": {
+      "title": "CSV issue report",
+      "description": "Formula-safe spreadsheet report of prioritized issues and recommended fixes.",
+      "key": "issues.csv",
+      "contentTypes": ["text/csv"]
     }
   }
 }

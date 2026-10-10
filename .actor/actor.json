@@ -1,13 +1,17 @@
 {
   "actorSpecification": 1,
   "name": "website-health-seo-broken-link-auditor",
-  "title": "Website SEO, Health & Broken Link Auditor",
-  "description": "Authorized website QA and regression-monitoring Actor. Performs deep technical SEO audits, broken link verification, redirect chain analysis, TLS and security header checks, and deterministic regression tracking against persistent baselines.",
-  "version": "1.0",
+  "title": "Website SEO Audit & Broken Link Monitor",
+  "description": "Audit sites you own for technical SEO, broken links, redirects, indexability, TLS, security headers, PageSpeed, and regressions. Export prioritized JSON, HTML, PDF, and CSV reports.",
+  "version": "1.1",
   "dockerfile": "../Dockerfile",
   "input": "./INPUT_SCHEMA.json",
   "output": "./output_schema.json",
   "readme": "../README.md",
+  "exampleRunInput": {
+    "body": "{\"startUrl\":\"https://example.com\",\"confirmAuthorizedUse\":false,\"maxPages\":1,\"maxCrawlDepth\":0,\"maxLinksPerPage\":25,\"checkExternalLinks\":false,\"maxExternalLinks\":0,\"includePerformance\":false,\"maxPerformancePages\":1,\"compareWithPreviousRun\":false,\"generateHtmlReport\":true,\"generatePdfReport\":false,\"generateCsvReport\":true,\"failOnSeverity\":\"none\"}",
+    "contentType": "application/json; charset=utf-8"
+  },
   "categories": ["DEVELOPER_TOOLS", "SEO_TOOLS", "AUTOMATION"],
   "categoriesVersion": "1.0.0",
   "storages": {

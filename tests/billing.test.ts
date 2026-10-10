@@ -7,7 +7,9 @@ import {
   escapeHtml,
   generateDeterministicAgentSummary,
   generateHtmlReportString,
+  generateCsvReportString,
   generatePdfReportBuffer,
+  CSV_REPORT_CONTENT_TYPE,
   HTML_REPORT_CONTENT_TYPE,
 } from '../src/reports/reporter.js';
 import type { AuditSummary, PageAuditRecord } from '../src/types.js';
@@ -138,6 +140,32 @@ describe('Billing Safety & Reporting Summary', () => {
     };
     assert.equal(HTML_REPORT_CONTENT_TYPE, 'text/html');
     assert.equal(schema.collections.htmlReport.contentTypes.includes(HTML_REPORT_CONTENT_TYPE), true);
+  });
+
+  test('CSV issue report is formula-safe and preserves quoted evidence', () => {
+    const csv = generateCsvReportString([{
+      url: 'https://example.com/?q="audit"',
+      issue: {
+        ruleId: 'CSV_TEST',
+        severity: 'warning',
+        category: 'SEO',
+        message: '=HYPERLINK("https://evil.example")',
+        evidence: 'title: "duplicate"',
+        recommendation: '+fix this',
+        fingerprint: 'csv-test',
+      },
+    }]);
+    assert.equal(csv.includes('"\'=HYPERLINK(""https://evil.example"")"'), true);
+    assert.equal(csv.includes('"\'+fix this"'), true);
+    assert.equal(csv.includes('"title: ""duplicate"""'), true);
+  });
+
+  test('CSV report content type matches the Apify key-value store schema', () => {
+    const schema = JSON.parse(readFileSync(resolve('.actor/key_value_store_schema.json'), 'utf8')) as {
+      collections: { csvReport: { contentTypes: string[] } };
+    };
+    assert.equal(CSV_REPORT_CONTENT_TYPE, 'text/csv');
+    assert.equal(schema.collections.csvReport.contentTypes.includes(CSV_REPORT_CONTENT_TYPE), true);
   });
 
   test('PDF report generator returns a real PDF document', async () => {

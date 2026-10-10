@@ -13,6 +13,7 @@ export interface ActorInput {
   baselineKey?: string;
   generateHtmlReport?: boolean;
   generatePdfReport?: boolean;
+  generateCsvReport?: boolean;
   failOnSeverity?: 'none' | 'error' | 'critical';
 }
 
@@ -151,6 +152,7 @@ export interface AuditSummary {
     jsonSummaryUrl: string;
     htmlReportUrl: string;
     pdfReportUrl?: string;
+    csvReportUrl?: string;
     datasetId?: string;
   };
 }

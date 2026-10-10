@@ -1,8 +1,8 @@
 {
   "$schema": "https://apify-projects.github.io/actor-json-schemas/output.json?v=0.3",
   "actorOutputSchemaVersion": 1,
-  "title": "Website health audit output",
-  "description": "Page-level findings, a machine-readable summary, and optional client-ready reports.",
+  "title": "Website SEO Audit & Broken Link Monitor Output",
+  "description": "Page-level evidence, regression totals, machine-readable status, and client-ready HTML, PDF, and CSV reports.",
   "properties": {
     "results": {
       "type": "string",
@@ -27,6 +27,12 @@
       "title": "PDF report",
       "description": "Downloadable PDF report when PDF output is enabled.",
       "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/report.pdf"
+    },
+    "csvReport": {
+      "type": "string",
+      "title": "CSV issue report",
+      "description": "Formula-safe spreadsheet export with every prioritized issue, its evidence, and the recommended fix.",
+      "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/issues.csv"
     }
   }
 }

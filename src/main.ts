@@ -58,6 +58,7 @@ try {
   const compareWithPreviousRun = rawInput.compareWithPreviousRun ?? true;
   const generateHtmlReport = rawInput.generateHtmlReport ?? true;
   const generatePdfReport = rawInput.generatePdfReport ?? false;
+  const generateCsvReport = rawInput.generateCsvReport ?? true;
   const failOnSeverity = rawInput.failOnSeverity ?? 'none';
   const paidPageAllowance = getPageAuditAllowance(requestedMaxPages);
   if (paidPageAllowance < 1) {
@@ -427,6 +428,7 @@ try {
       allIssuesWithUrls,
       generateHtmlReport,
       generatePdfReport,
+      generateCsvReport,
     );
 
     const baselineEligible = compareWithPreviousRun
