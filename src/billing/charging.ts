@@ -42,8 +42,9 @@ export function getPageAuditAllowance(requestedPages: number): number {
 }
 
 /**
- * Uses the Apify SDK's dataset push-with-charging transaction. The SDK limits
- * the pushed items before writing and charges only the items actually written.
+ * Uses the Apify SDK's dataset push with event charging. The SDK limits items
+ * before writing, then charges written items. An exception does not confirm
+ * both operations, so callers must retain partial coverage and preserve baselines.
  */
 export async function atomicPushAndChargePage(
   record: PageAuditRecord,
@@ -58,6 +59,9 @@ export async function atomicPushAndChargePage(
     const manager = Actor.getChargingManager();
     const pricing = manager.getPricingInfo();
     const isPricedEvent = pricing.isPayPerEvent && pricing.perEventPrices[PAGE_AUDITED_EVENT] !== undefined;
+    if (isPricedEvent && manager.calculateMaxEventChargeCountWithinLimit(PAGE_AUDITED_EVENT) < 1) {
+      return { success: false, limitReached: true };
+    }
     const result = await Actor.pushData(record, PAGE_AUDITED_EVENT);
     const { success, limitReached } = interpretPagePushResult(isPricedEvent, result);
 
@@ -67,11 +71,11 @@ export async function atomicPushAndChargePage(
     return { success, limitReached };
   } catch (error) {
     const message = (error as Error).message || String(error);
-    const limitReached = /limit|maximum cost|maxTotalCharge/i.test(message);
+    const limitReached = /\bmaximum (?:total )?(?:cost|charge)\b|\bmaxTotalCharge(?:Usd)?\b|\b(?:event )?charge limit\b/i.test(message);
     if (limitReached) {
       log.warning(`Maximum cost reached while storing '${record.url}': ${message}`);
     } else {
-      log.error(`Failed to store and charge '${record.url}': ${message}`);
+      log.error(`Could not confirm storing and charging '${record.url}': ${message}`);
     }
     return { success: false, limitReached };
   }

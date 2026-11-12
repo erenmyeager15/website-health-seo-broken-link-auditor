@@ -26,6 +26,18 @@
       "description": "Formula-safe spreadsheet report of prioritized issues and recommended fixes.",
       "key": "issues.csv",
       "contentTypes": ["text/csv"]
+    },
+    "fixQueue": {
+      "title": "Grouped agency fix queue",
+      "description": "Ranked fixes with assigned owner role and affected page URLs.",
+      "key": "FIX_QUEUE",
+      "contentTypes": ["application/json"]
+    },
+    "fixQueueCsv": {
+      "title": "Agency fix queue CSV",
+      "description": "Formula-safe grouped fix queue for client work planning.",
+      "key": "fix-queue.csv",
+      "contentTypes": ["text/csv"]
     }
   }
 }

@@ -33,6 +33,18 @@
       "title": "CSV issue report",
       "description": "Formula-safe spreadsheet export with every prioritized issue, its evidence, and the recommended fix.",
       "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/issues.csv"
+    },
+    "fixQueue": {
+      "type": "string",
+      "title": "Grouped agency fix queue",
+      "description": "Ranked fixes with assigned role, affected pages, priority-page exposure, and recommendation.",
+      "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/FIX_QUEUE"
+    },
+    "fixQueueCsv": {
+      "type": "string",
+      "title": "Agency fix queue CSV",
+      "description": "Formula-safe grouped fix queue when CSV reports are enabled.",
+      "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/fix-queue.csv"
     }
   }
 }

@@ -12,8 +12,6 @@ const TRACKING_PARAMS = new Set([
   '_ga',
   'mc_cid',
   'mc_eid',
-  'ref',
-  'source',
 ]);
 
 /**
@@ -21,8 +19,8 @@ const TRACKING_PARAMS = new Set([
  * - Converts hostname and scheme to lowercase.
  * - Strips URL fragments (#hash).
  * - Strips common tracking query parameters.
- * - Sorts remaining query parameters alphabetically.
- * - Removes trailing slash from path unless root ('/').
+ * - Sorts remaining query parameters by name, preserving repeated-value order.
+ * - Preserves trailing slashes and functional parameters: servers may route them differently.
  */
 export function normalizeUrl(urlStr: string): string {
   try {
@@ -30,20 +28,11 @@ export function normalizeUrl(urlStr: string): string {
     u.hash = ''; // Strip fragment
 
     // Clean query params
-    const params = Array.from(u.searchParams.entries());
-    const filtered = params
-      .filter(([key]) => !TRACKING_PARAMS.has(key.toLowerCase()))
-      .sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
-
-    u.search = '';
-    for (const [key, value] of filtered) {
-      u.searchParams.append(key, value);
+    for (const key of new Set(u.searchParams.keys())) {
+      if (TRACKING_PARAMS.has(key.toLowerCase())) u.searchParams.delete(key);
     }
-
-    // Normalize path trailing slash (except root)
-    if (u.pathname !== '/' && u.pathname.endsWith('/')) {
-      u.pathname = u.pathname.slice(0, -1);
-    }
+    // WHATWG stable sorting keeps order-sensitive values for the same key distinct.
+    u.searchParams.sort();
 
     return u.href;
   } catch {

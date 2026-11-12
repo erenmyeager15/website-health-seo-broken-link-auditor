@@ -1,20 +1,46 @@
 import { Actor, log } from 'apify';
-import type { BaselineStore, BaselineIssue, AuditIssue, IssueSeverity } from '../types.js';
+import { createHash } from 'node:crypto';
+import type { BaselineStore, BaselineIssue, AuditIssue, ActorInput, PageAuditRecord } from '../types.js';
+
+export function hasVerifiedTlsCoverage(records: Pick<PageAuditRecord, 'url' | 'tlsSummary'>[]): boolean {
+  return records.every((record) => !record.url.startsWith('https://') || typeof record.tlsSummary.valid === 'boolean');
+}
+
+export function createCoverageSignature(urls: string[], input: ActorInput, checkedLinks: string[] = [],
+  pageChecks: Array<{ url: string; htmlAudited: boolean }> = []): string {
+  const scope = {
+    urls: [...new Set(urls)].sort(), startUrl: input.startUrl,
+    checkedLinks: [...new Set(checkedLinks)].sort(),
+    pageChecks: [...pageChecks].sort((a, b) => a.url.localeCompare(b.url)),
+    crawlMode: input.crawlMode ?? 'website', crawlSitemap: input.crawlSitemap ?? false,
+    maxPages: input.maxPages ?? 25, maxCrawlDepth: input.maxCrawlDepth ?? 3,
+    maxLinksPerPage: input.maxLinksPerPage ?? 100,
+    checkExternalLinks: input.checkExternalLinks ?? false, maxExternalLinks: input.maxExternalLinks ?? 250,
+    maxInternalLinks: input.maxInternalLinks ?? 200,
+    includePerformance: input.includePerformance ?? false, maxPerformancePages: input.maxPerformancePages ?? 1,
+    priorityUrls: [...new Set(input.priorityUrls ?? [])].sort(), rulesVersion: 9,
+  };
+  return createHash('sha256').update(JSON.stringify(scope)).digest('hex');
+}
+
+export function isBaselineComparable(baseline: BaselineStore | undefined, domain: string, signature: string): boolean {
+  return baseline?.domain === domain && baseline.coverageSignature === signature;
+}
 
 /**
  * Derives a clean, safe, deterministic Key-Value Store key/name for baseline storage from a domain.
  */
 export function deriveBaselineKey(registrableDomain: string, customBaselineKey?: string): string {
-  if (customBaselineKey && customBaselineKey.trim()) {
-    const cleanCustomKey = customBaselineKey.trim().replace(/[^a-zA-Z0-9_-]/g, '-').replace(/-+/g, '-').slice(0, 48);
-    if (!/[a-zA-Z0-9]/.test(cleanCustomKey)) {
-      throw new Error('baselineKey must contain at least one letter or number.');
+  const custom = customBaselineKey?.trim() ?? '';
+  if (custom) {
+    if (!/[a-zA-Z0-9]/.test(custom) || custom.length > 48) {
+      throw new Error('baselineKey must contain a letter or number and be at most 48 characters.');
     }
-    return `audit-baseline-${cleanCustomKey}`.slice(0, 63);
   }
   const cleanDomain = registrableDomain.toLowerCase().replace(/[^a-zA-Z0-9]/g, '-');
   if (!cleanDomain) throw new Error('Unable to derive a safe baseline store name from the target domain.');
-  return `audit-baseline-${cleanDomain}`.slice(0, 63);
+  const suffix = createHash('sha256').update(JSON.stringify([registrableDomain.toLowerCase(), custom])).digest('hex').slice(0, 16);
+  return `audit-baseline-${cleanDomain.slice(0, 28)}-${suffix}`;
 }
 
 /**
@@ -44,10 +70,11 @@ export async function saveBaseline(
   issuesWithUrls: Array<{ issue: AuditIssue; url: string }>,
   pagesAudited: number,
   score: number,
-  customBaselineKey?: string
-): Promise<void> {
+  customBaselineKey?: string,
+  coverageSignature?: string,
+): Promise<boolean> {
   if (pagesAudited <= 0) {
-    return; // Preserve previous baseline when current run fails early or returns zero pages
+    return false; // Preserve previous baseline when current run fails early or returns zero pages
   }
 
   try {
@@ -61,6 +88,7 @@ export async function saveBaseline(
         severity: issue.severity,
         url,
         fingerprint: issue.fingerprint,
+        evidenceHash: createHash('sha256').update(issue.evidence).digest('hex'),
       };
     }
 
@@ -68,6 +96,7 @@ export async function saveBaseline(
       domain: registrableDomain,
       updatedAt: new Date().toISOString(),
       issues: issuesMap,
+      coverageSignature,
       summary: {
         pagesAudited,
         score,
@@ -75,8 +104,10 @@ export async function saveBaseline(
     };
 
     await store.setValue('BASELINE_DATA', baselineData);
+    return true;
   } catch (error) {
     log.warning(`Audit completed, but the regression baseline could not be saved: ${(error as Error).message}`);
+    return false;
   }
 }
 
@@ -103,61 +134,28 @@ export function compareWithBaseline(
     };
   }
 
-  const baselineIssues = baseline.issues;
-  const currentFingerprints = new Set<string>();
-  const currentRuleUrlMap = new Map<string, Array<{ severity: IssueSeverity; fingerprint: string }>>();
-
-  for (const { issue, url } of currentIssues) {
-    currentFingerprints.add(issue.fingerprint);
-    const key = `${issue.ruleId}:${url}`;
-    const list = currentRuleUrlMap.get(key) || [];
-    list.push({ severity: issue.severity, fingerprint: issue.fingerprint });
-    currentRuleUrlMap.set(key, list);
+  const remaining = new Map(Object.entries(baseline.issues));
+  const current = [...new Map(currentIssues.map((item) => [item.issue.fingerprint, item])).values()];
+  const result = { newIssues: 0, resolvedIssues: 0, unchangedIssues: 0, materiallyChangedIssues: 0 };
+  const unmatched: typeof current = [];
+  // Match exact identities first; pairing replacements before this can consume an unchanged issue.
+  for (const item of current) {
+    const old = remaining.get(item.issue.fingerprint);
+    if (old) {
+      const evidenceChanged = old.evidenceHash !== undefined
+        && old.evidenceHash !== createHash('sha256').update(item.issue.evidence).digest('hex');
+      if (old.severity === item.issue.severity && !evidenceChanged) result.unchangedIssues++;
+      else result.materiallyChangedIssues++;
+      remaining.delete(item.issue.fingerprint);
+    } else unmatched.push(item);
   }
-
-  const baselineFingerprints = new Set(Object.keys(baselineIssues));
-  const baselineRuleUrlMap = new Map<string, Array<{ severity: IssueSeverity; fingerprint: string }>>();
-
-  for (const [fingerprint, bIssue] of Object.entries(baselineIssues)) {
-    const key = `${bIssue.ruleId}:${bIssue.url}`;
-    const list = baselineRuleUrlMap.get(key) || [];
-    list.push({ severity: bIssue.severity, fingerprint });
-    baselineRuleUrlMap.set(key, list);
+  for (const { issue, url } of unmatched) {
+    const replacement = [...remaining].find(([, old]) => old.ruleId === issue.ruleId && old.url === url);
+    if (replacement) {
+      result.materiallyChangedIssues++;
+      remaining.delete(replacement[0]);
+    } else result.newIssues++;
   }
-
-  let unchangedCount = 0;
-  let newCount = 0;
-  let materiallyChangedCount = 0;
-
-  for (const { issue, url } of currentIssues) {
-    if (baselineFingerprints.has(issue.fingerprint)) {
-      unchangedCount++;
-    } else {
-      // Check if same ruleId + url existed in baseline with a different fingerprint/severity
-      const key = `${issue.ruleId}:${url}`;
-      if (baselineRuleUrlMap.has(key)) {
-        materiallyChangedCount++;
-      } else {
-        newCount++;
-      }
-    }
-  }
-
-  let resolvedCount = 0;
-  for (const [fingerprint, bIssue] of Object.entries(baselineIssues)) {
-    if (!currentFingerprints.has(fingerprint)) {
-      // Check if it was materially changed (same ruleId + url still exists) or completely resolved
-      const key = `${bIssue.ruleId}:${bIssue.url}`;
-      if (!currentRuleUrlMap.has(key)) {
-        resolvedCount++;
-      }
-    }
-  }
-
-  return {
-    newIssues: newCount,
-    resolvedIssues: resolvedCount,
-    unchangedIssues: unchangedCount,
-    materiallyChangedIssues: materiallyChangedCount,
-  };
+  result.resolvedIssues = remaining.size;
+  return result;
 }

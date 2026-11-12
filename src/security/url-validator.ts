@@ -268,9 +268,14 @@ export function validateUrlSafety(urlStr: string): { url: URL; hostname: string;
     throw new Error(`SSRF security check failed: ${ipCheck.reason}`);
   }
 
-  const registrableDomain = getDomain(hostname) || hostname;
+  const registrableDomain = getRegistrableDomain(hostname);
 
   return { url: u, hostname, registrableDomain };
+}
+
+/** Private suffixes are tenant boundaries, e.g. separate GitHub Pages and Blogspot sites. */
+export function getRegistrableDomain(hostname: string): string {
+  return getDomain(hostname, { allowPrivateDomains: true }) || hostname;
 }
 
 /**

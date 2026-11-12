@@ -56,6 +56,8 @@
         "title": "Canonical URL",
         "description": "Canonical URL declared by the page, when present."
       },
+      "canonicalError": { "type": "string", "title": "Canonical parsing error", "description": "A present canonical href that could not be resolved using the document base." },
+      "auditScope": { "type": "string", "enum": ["html", "status_only"], "title": "Checks applied", "description": "HTML content checks apply only to successful HTML responses. Other responses receive status and TLS observations." },
       "indexability": {
         "type": "object",
         "title": "Indexability",
@@ -86,20 +88,21 @@
       "linkSummary": {
         "type": "object",
         "title": "Link summary",
-        "description": "Counts of internal, external, broken, and access-blocked links.",
+        "description": "Counts of discovered links, verified HTTP errors or malformed targets, blocked targets, and unverified checks.",
         "additionalProperties": false,
         "properties": {
           "internalLinksCount": { "type": "integer", "minimum": 0 },
           "externalLinksCount": { "type": "integer", "minimum": 0 },
           "brokenLinksCount": { "type": "integer", "minimum": 0 },
-          "blockedLinksCount": { "type": "integer", "minimum": 0 }
+          "blockedLinksCount": { "type": "integer", "minimum": 0 },
+          "unverifiedLinksCount": { "type": "integer", "minimum": 0 }
         },
         "required": ["internalLinksCount", "externalLinksCount", "brokenLinksCount", "blockedLinksCount"]
       },
       "brokenLinks": {
         "type": "array",
-        "title": "Broken links",
-        "description": "Links that failed validation or returned a non-blocking error status.",
+        "title": "Link findings",
+        "description": "Compatibility field for broken, invalid, blocked, and unverified link observations. Use findingType to distinguish them.",
         "items": {
           "type": "object",
           "additionalProperties": false,
@@ -107,7 +110,10 @@
             "url": { "type": "string" },
             "statusCode": { "type": "integer", "minimum": 0, "maximum": 599 },
             "errorMessage": { "type": "string" },
-            "isExternal": { "type": "boolean" }
+            "isExternal": { "type": "boolean" },
+            "anchorText": { "type": "string" },
+            "blockedReason": { "type": "string" },
+            "findingType": { "type": "string", "enum": ["broken", "invalid", "blocked", "unverified"] }
           },
           "required": ["url", "isExternal"]
         }
@@ -123,6 +129,18 @@
         },
         "required": ["totalImages", "missingAltCount"]
       },
+      "businessContext": {
+        "type": "object",
+        "title": "Agency priority context",
+        "description": "Selected or URL-inferred business priority, page type, and discovery source. Does not estimate traffic or revenue.",
+        "additionalProperties": false,
+        "properties": {
+          "priorityPage": { "type": "boolean" },
+          "pageType": { "type": "string", "enum": ["conversion", "product", "service", "content", "general"] },
+          "discoverySource": { "type": "string", "enum": ["start", "priority", "sitemap", "link"] }
+        },
+        "required": ["priorityPage", "pageType", "discoverySource"]
+      },
       "sitemapContext": {
         "type": "object",
         "title": "Sitemap context",
@@ -130,7 +148,8 @@
         "additionalProperties": false,
         "properties": {
           "inSitemap": { "type": "boolean" },
-          "sitemapUrl": { "type": "string" }
+          "sitemapUrl": { "type": "string" },
+          "discoveryComplete": { "type": "boolean", "description": "False when sitemap retrieval, XML validation, scope restrictions, or limits leave membership incomplete. An inSitemap value of false is then unverified absence." }
         },
         "required": ["inSitemap"]
       },
@@ -142,7 +161,7 @@
       "tlsSummary": {
         "type": "object",
         "title": "TLS summary",
-        "description": "Observed certificate validity and expiry information for HTTPS pages."
+        "description": "Verified certificate validity and expiry, or an unverified error when transport or inspection fails. A missing valid field means validity was not established."
       },
       "securityHeaders": {
         "type": "object",
@@ -220,6 +239,7 @@
           "indexability",
           "linkSummary",
           "imageSummary",
+          "businessContext",
           "issues",
           "auditedAt"
         ]
@@ -235,6 +255,7 @@
           "indexability": { "label": "Indexability", "format": "object" },
           "linkSummary": { "label": "Links", "format": "object" },
           "imageSummary": { "label": "Images", "format": "object" },
+          "businessContext": { "label": "Business priority", "format": "object" },
           "issues": { "label": "Issues", "format": "array" },
           "auditedAt": { "label": "Audited at", "format": "date" }
         }

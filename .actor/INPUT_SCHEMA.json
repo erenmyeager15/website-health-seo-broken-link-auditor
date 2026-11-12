@@ -1,6 +1,6 @@
 {
   "title": "Website SEO Audit & Broken Link Monitor Input",
-  "description": "Audit an authorized website, compare technical SEO findings with a private baseline, and generate client-ready JSON, HTML, PDF, and CSV reports.",
+  "description": "Agency SEO audits with branded client reports, grouped fix queues, priority landing-page monitoring, and comparisons across the same audited URLs and settings.",
   "type": "object",
   "schemaVersion": 1,
   "properties": {
@@ -61,6 +61,59 @@
       "default": 250,
       "prefill": 0
     },
+    "maxInternalLinks": {
+      "title": "Maximum additional internal link checks",
+      "type": "integer",
+      "description": "Cap unique internal targets checked beyond pages already crawled. Default 200; zero checks only already-crawled targets. Unchecked links are disclosed in report coverage.",
+      "minimum": 0,
+      "maximum": 2000,
+      "default": 200
+    },
+    "crawlMode": {
+      "sectionCaption": "Agency workflow and priority pages",
+      "title": "Audit mode",
+      "type": "string",
+      "description": "Website mode follows internal links. URL list mode audits only startUrl and priorityUrls; bounded link status checks can still run.",
+      "enum": ["website", "url_list"],
+      "enumTitles": ["Website crawl", "Selected pages only"],
+      "default": "website",
+      "prefill": "website"
+    },
+    "priorityUrls": {
+      "title": "Priority client landing pages",
+      "type": "array",
+      "description": "Up to 50 absolute URLs in the authorized starting domain. These pages are queued ahead of discovered links and influence fix ordering. The maximum-pages budget still applies.",
+      "editor": "stringList",
+      "items": { "type": "string" },
+      "maxItems": 50
+    },
+    "crawlSitemap": {
+      "title": "Include pages discovered in sitemaps",
+      "type": "boolean",
+      "description": "In website mode, queue sitemap URLs after selected priority pages, before link discovery. Helps inspect unlinked pages within the same page and robots limits.",
+      "default": false
+    },
+    "agencyName": {
+      "title": "Agency name on reports",
+      "type": "string",
+      "description": "Your agency name for client-facing HTML and US Letter PDF reports. Plain text, up to 100 characters.",
+      "editor": "textfield",
+      "maxLength": 100
+    },
+    "clientName": {
+      "title": "Client or campaign name",
+      "type": "string",
+      "description": "Report title for this client, website, or campaign. Plain text, up to 100 characters.",
+      "editor": "textfield",
+      "maxLength": 100
+    },
+    "brandColor": {
+      "title": "Agency accent color",
+      "type": "string",
+      "description": "Optional HTML report accent in #RRGGBB format, for example #2563eb. Invalid colors fall back to blue.",
+      "editor": "textfield",
+      "pattern": "^#[a-fA-F0-9]{6}$"
+    },
     "includePerformance": {
       "title": "Include PageSpeed Performance",
       "type": "boolean",
@@ -95,12 +148,13 @@
       "title": "Custom Baseline Key",
       "type": "string",
       "description": "Optional custom key-value store key name for baseline storage. If omitted, derived from target domain.",
-      "editor": "textfield"
+      "editor": "textfield",
+      "maxLength": 48
     },
     "generateHtmlReport": {
       "title": "Generate HTML Report",
       "type": "boolean",
-      "description": "Generate a self-contained, interactive HTML audit report saved in the Key-Value Store.",
+      "description": "Generate a self-contained branded client report with grouped fix priorities and explicit audit coverage.",
       "default": true,
       "prefill": true
     },

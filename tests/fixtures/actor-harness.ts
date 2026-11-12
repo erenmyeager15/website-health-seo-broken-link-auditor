@@ -1,0 +1,197 @@
+// Isolated orchestration fixture: real crawler and Actor entrypoint, mocked transport/storage/payments.
+import { EventEmitter } from 'node:events';
+import { mock } from 'node:test';
+import dns from 'node:dns/promises';
+import https from 'node:https';
+import tls from 'node:tls';
+import http from 'node:http';
+import { gzipSync, brotliCompressSync } from 'node:zlib';
+import { writeFileSync } from 'node:fs';
+import { Actor, log } from 'apify';
+import { Configuration } from '@crawlee/basic';
+import { MemoryStorage } from '@crawlee/memory-storage';
+import type { ActorInput, BaselineStore, PageAuditRecord } from '../../src/types.js';
+
+const config = Configuration.getGlobalConfig();
+config.set('storageClient', new MemoryStorage({ persistStorage: false, localDataDirectory: process.env.SEO_DEBUG_STORAGE_DIR }));
+config.set('purgeOnStart', false);
+log.setLevel(log.LEVELS.OFF);
+const input: ActorInput = {
+  startUrl: 'https://example.com/', confirmAuthorizedUse: false, crawlMode: 'url_list',
+  priorityUrls: ['https://example.com/?page=1', 'https://example.com/?page=2'],
+  maxPages: 3, maxCrawlDepth: 0, maxInternalLinks: 0, includePerformance: false,
+  compareWithPreviousRun: true, baselineKey: 'budget-fixture',
+  generateHtmlReport: false, generatePdfReport: false, generateCsvReport: false,
+};
+const scenario = process.env.SEO_DEBUG_SCENARIO;
+const linkScenarios = ['link-failure', 'blocked-link', 'policy-link', 'invalid-link', 'redirect-link'];
+const htmlScenarios = ['document-base', 'invalid-canonical', 'mixed-base'];
+const responseScenarios = ['charset-header', 'charset-meta', 'stacked-content', 'mime-parameter'];
+const sitemapScenarios = ['sitemap-gzip', 'sitemap-complete', 'sitemap-partial', 'sitemap-malformed'];
+if (sitemapScenarios.includes(scenario ?? '')) {
+  input.priorityUrls = [];
+  input.crawlMode = 'website';
+  input.crawlSitemap = true;
+  input.generateHtmlReport = true;
+}
+if (linkScenarios.includes(scenario ?? '') || htmlScenarios.includes(scenario ?? '') || responseScenarios.includes(scenario ?? '')) {
+  input.priorityUrls = [];
+  input.maxPages = 1;
+  input.maxInternalLinks = 1;
+  input.failOnSeverity = 'error';
+  input.generateHtmlReport = true;
+}
+if (scenario === 'mime-parameter') input.includePerformance = true;
+if (scenario === 'cross-tenant') {
+  input.startUrl = 'https://agency-one.github.io/';
+  input.confirmAuthorizedUse = true;
+  input.priorityUrls = ['https://agency-two.github.io/'];
+}
+if (process.env.SEO_DEBUG_REPORT_PATH) {
+  input.generatePdfReport = true;
+  input.agencyName = 'Agency QA preview';
+  input.clientName = 'Unverified link report - controlled test fixture';
+}
+if (scenario === 'trailing-seeds') input.priorityUrls = ['https://example.com/catalog', 'https://example.com/catalog/'];
+if (scenario === 'trailing-links') {
+  input.priorityUrls = [];
+  input.crawlMode = 'website';
+  input.maxCrawlDepth = 1;
+}
+if (scenario === 'page-redirect' || scenario === 'storage-failure') input.generateHtmlReport = true;
+let remaining = scenario === 'trimmed' ? 2 : input.maxPages ?? 3;
+const rows: PageAuditRecord[] = [], failures: string[] = [];
+const output = new Map<string, unknown>();
+let baseline: BaselineStore | undefined = process.env.SEO_DEBUG_BASELINE
+  ? JSON.parse(process.env.SEO_DEBUG_BASELINE) as BaselineStore : undefined;
+const baselineStore = {
+  getValue: async () => baseline,
+  setValue: async (_key: string, value: BaselineStore) => { baseline = value; },
+};
+mock.method(Actor, 'init', async () => {});
+mock.method(Actor, 'exit', async () => {});
+mock.method(Actor, 'fail', async (message: string) => { failures.push(message); });
+mock.method(Actor, 'getInput', async () => input);
+mock.method(Actor, 'getChargingManager', () => ({
+  getPricingInfo: () => ({ isPayPerEvent: true, perEventPrices: { 'page-audited': 0.005 } }),
+  calculateMaxEventChargeCountWithinLimit: () => remaining,
+}));
+let pushAttempts = 0;
+mock.method(Actor, 'pushData', async (record: PageAuditRecord) => {
+  pushAttempts++;
+  if (scenario === 'storage-all-failed') throw new Error('Dataset API unavailable.');
+  if (scenario === 'storage-cost-limit' && pushAttempts === 2) throw new Error('Maximum total charge exceeded.');
+  if (scenario === 'storage-failure' && pushAttempts === 1) throw new Error('API rate limit exceeded.');
+  if (remaining < 1) throw new Error('Fixture budget exceeded.');
+  rows.push(record);
+  remaining--;
+  return { chargedCount: 1, eventChargeLimitReached: remaining === 0, chargeableWithinLimit: { 'page-audited': remaining } };
+});
+mock.method(Actor, 'openDataset', async () => ({ id: 'fixture-dataset' }));
+mock.method(Actor, 'openKeyValueStore', async (name?: string) => name ? baselineStore : {
+  setValue: async (key: string, value: unknown) => { output.set(key, value); },
+  getPublicUrl: (key: string) => `https://fixture.invalid/${key}`,
+});
+mock.method(Actor, 'setValue', async (key: string, value: unknown) => { output.set(key, value); });
+mock.method(dns, 'lookup', async () => scenario === 'dns-stall'
+  ? await new Promise(() => {}) : [{ address: '93.184.216.34', family: 4 }]);
+const requests: string[] = [];
+mock.method(https, 'get', (url: URL) => { requests.push(url.href); throw new Error('No real optional network requests are permitted in this fixture.'); });
+mock.method(http, 'request', () => { throw new Error('Unexpected HTTP request in isolated fixture.'); });
+mock.method(https, 'request', (url: URL, options: { method?: string }, callback: (response: EventEmitter) => void) => {
+  requests.push(url.href);
+  const request = new EventEmitter();
+  Object.assign(request, {
+    setTimeout() { return request; }, destroy() {},
+    end() {
+      queueMicrotask(() => {
+        // Separate bounded-file fixtures from page responses: the real Actor still
+        // performs discovery, permission checks, crawling, charging and reporting.
+        const serve = (statusCode: number, body: Buffer, headers: http.IncomingHttpHeaders = {}) => {
+          const response = Object.assign(new EventEmitter(), { statusCode, headers, destroy() {} });
+          callback(response);
+          response.emit('data', body);
+          response.emit('end');
+        };
+        if (scenario === 'robots-compressed' && url.pathname === '/robots.txt') {
+          serve(200, brotliCompressSync(gzipSync(Buffer.from('User-agent: *\nDisallow: /'))),
+            { 'content-type': 'text/plain', 'content-encoding': 'gzip, br' });
+          return;
+        }
+        if (sitemapScenarios.includes(scenario ?? '') && url.pathname === '/sitemap.xml') {
+          serve(200, Buffer.from('<sitemapindex><sitemap><loc>https://example.com/one.xml.gz</loc></sitemap><sitemap><loc>https://example.com/two.xml</loc></sitemap></sitemapindex>'));
+          return;
+        }
+        if (sitemapScenarios.includes(scenario ?? '') && url.pathname === '/one.xml.gz') {
+          const xml = '<urlset><url><loc>https://example.com/from-sitemap</loc></url></urlset>';
+          serve(200, scenario === 'sitemap-gzip' ? gzipSync(Buffer.from(xml)) : Buffer.from(xml));
+          return;
+        }
+        if (sitemapScenarios.includes(scenario ?? '') && url.pathname === '/two.xml') {
+          const xml = '<urlset><url><loc>https://example.com/second-sitemap-page</loc></url></urlset>';
+          serve(scenario === 'sitemap-partial' ? 503 : 200,
+            Buffer.from(scenario === 'sitemap-malformed' ? xml.replace('</urlset>', '</broken>') : xml));
+          return;
+        }
+        if (scenario === 'link-failure' && options.method === 'HEAD' && url.pathname === '/target') {
+          request.emit('error', Object.assign(new Error('Connection timed out'), { code: 'ETIMEDOUT' }));
+          return;
+        }
+        const missing = ['/robots.txt', '/sitemap.xml'].includes(url.pathname);
+        const status = ['robots-redirect', 'robots-resolved'].includes(scenario ?? '') && url.pathname === '/robots.txt' ? 302
+          : scenario === 'page-resolved' && !missing && url.pathname === '/' ? 302
+          : scenario === 'page-redirect' && !missing ? 302
+          : scenario === 'blocked-link' && url.pathname === '/target' ? 403
+          : scenario === 'redirect-link' && url.pathname === '/target' ? 302 : missing ? 404 : 200;
+        const location = scenario === 'robots-resolved' && url.pathname === '/robots.txt' ? '/rules.txt'
+          : scenario === 'page-resolved' && status === 302 ? `/landing${url.search}` : undefined;
+        const contentType = !missing && scenario === 'mime-parameter' ? 'application/json; profile="text/html"'
+          : !missing && scenario === 'charset-header' ? 'text/html; charset="windows-1252"'
+          : scenario === 'non-html' && !missing ? 'application/json' : 'text/html';
+        const response = Object.assign(new EventEmitter(), {
+          statusCode: status, headers: { 'content-type': contentType,
+            ...(scenario === 'stacked-content' && !missing ? { 'content-encoding': 'gzip, br' } : {}),
+            ...(location ? { location } : {}) }, destroy() {},
+        });
+        callback(response);
+        const links = scenario === 'trailing-links' && url.pathname === '/'
+          ? '<a href="/catalog">Catalog</a><a href="/catalog/">Catalog slash</a>'
+          : ['link-failure', 'blocked-link', 'redirect-link'].includes(scenario ?? '') ? '<a href="/target">Target</a>'
+          : scenario === 'policy-link' ? '<a href="http://127.0.0.1/admin">Restricted target</a>'
+          : scenario === 'invalid-link' ? '<a href="http://[broken">Malformed target</a>' : '';
+        const metadata = scenario === 'document-base'
+          ? '<base href="https://example.com/catalog/"><link rel="alternate CANONICAL" href="product"><meta name="DESCRIPTION" content="A descriptive fixture summary with sufficient length for the audit."><meta name="VIEWPORT" content="width=device-width">'
+          : scenario === 'invalid-canonical' ? '<link rel="canonical" href="http://[broken"><meta name="viewport" content="width=device-width">'
+          : scenario === 'mixed-base' ? '<base href="http://cdn.example.com/assets/"><link rel="canonical" href="https://example.com/"><meta name="viewport" content="width=device-width">'
+          : '<meta name="viewport" content="width=device-width">';
+        const resources = scenario === 'mixed-base' ? '<script src="bundle.js"></script><link rel="alternate STYLESHEET" href="theme.css">' : '';
+        let body = Buffer.from(scenario === 'robots-resolved' && url.pathname === '/rules.txt' ? 'User-agent: *\nAllow: /'
+          : missing ? '' : scenario === 'non-html' ? '{"fixture":true}'
+          : scenario === 'mime-parameter' ? '{"fixture":"JSON response"}'
+          : `<html lang="en"><head><title>Fixture audit page</title>${metadata}${resources}</head><body><h1>Fixture</h1>${links}</body></html>`);
+        if (!missing && ['charset-header', 'charset-meta'].includes(scenario ?? '')) {
+          const charset = scenario === 'charset-meta' ? 'windows-1252' : 'utf-8';
+          body = Buffer.from(`<html lang="en"><head><meta charset="${charset}"><title>Caf\xe9 agency</title><meta name="description" content="Descriptive caf\xe9 agency information for customers and search engines."><meta name="viewport" content="width=device-width"></head><body><h1>Caf\xe9 agency</h1></body></html>`, 'latin1');
+        }
+        if (scenario === 'stacked-content' && !missing) body = brotliCompressSync(gzipSync(body));
+        response.emit('data', body);
+        response.emit('end');
+      });
+    },
+  });
+  return request;
+});
+mock.method(tls, 'connect', () => {
+  const socket = Object.assign(new EventEmitter(), {
+    authorized: true, setTimeout: () => socket, end() {}, destroy() {},
+    getPeerCertificate: () => ({ valid_from: 'Jan 1 00:00:00 2020 GMT', valid_to: 'Jan 1 00:00:00 2030 GMT', issuer: { O: 'Fixture' } }),
+  });
+  queueMicrotask(() => socket.emit('secureConnect'));
+  return socket;
+});
+
+await import('../../src/main.js');
+if (process.env.SEO_DEBUG_REPORT_PATH && output.get('report.pdf')) {
+  writeFileSync(process.env.SEO_DEBUG_REPORT_PATH, output.get('report.pdf') as Buffer);
+}
+process.stdout.write(`SEO_DEBUG_RESULT=${JSON.stringify({ rows, summary: output.get('OUTPUT'), baseline, failures, requests, html: output.get('report.html') })}\n`);

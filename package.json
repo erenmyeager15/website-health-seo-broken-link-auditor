@@ -1,9 +1,9 @@
 {
   "name": "website-health-seo-broken-link-auditor",
-  "version": "1.0.0",
+  "version": "1.2.7",
   "type": "module",
   "private": true,
-  "description": "Authorized website QA and regression-monitoring Apify Actor for technical SEO, broken links, security headers, and baselines.",
+  "description": "Agency website SEO audits with branded reports, grouped fix queues, priority-page checks, broken links, and regression monitoring.",
   "license": "Apache-2.0",
   "main": "dist/src/main.js",
   "engines": {
@@ -33,6 +33,8 @@
   },
   "overrides": {
     "adm-zip": "^0.6.1",
-    "basic-ftp": "6.2.3"
+    "basic-ftp": "6.2.5",
+    "follow-redirects": "1.16.2",
+    "ip-address": "10.7.5"
   }
 }

@@ -6,6 +6,7 @@ export interface ActorInput {
   maxLinksPerPage?: number;
   checkExternalLinks?: boolean;
   maxExternalLinks?: number;
+  maxInternalLinks?: number;
   includePerformance?: boolean;
   pageSpeedApiKey?: string;
   maxPerformancePages?: number;
@@ -15,6 +16,12 @@ export interface ActorInput {
   generatePdfReport?: boolean;
   generateCsvReport?: boolean;
   failOnSeverity?: 'none' | 'error' | 'critical';
+  crawlMode?: 'website' | 'url_list';
+  priorityUrls?: string[];
+  crawlSitemap?: boolean;
+  agencyName?: string;
+  clientName?: string;
+  brandColor?: string;
 }
 
 export type IssueSeverity = 'info' | 'warning' | 'error' | 'critical';
@@ -34,6 +41,9 @@ export interface BrokenLinkItem {
   statusCode?: number;
   errorMessage?: string;
   isExternal: boolean;
+  anchorText?: string;
+  blockedReason?: string;
+  findingType?: 'broken' | 'invalid' | 'blocked' | 'unverified';
 }
 
 export interface PageAuditRecord {
@@ -46,6 +56,8 @@ export interface PageAuditRecord {
   title: string | null;
   metaDescription: string | null;
   canonicalUrl: string | null;
+  canonicalError?: string;
+  auditScope?: 'html' | 'status_only';
   indexability: {
     isIndexable: boolean;
     robotsMeta: string[];
@@ -64,6 +76,7 @@ export interface PageAuditRecord {
     externalLinksCount: number;
     brokenLinksCount: number;
     blockedLinksCount: number;
+    unverifiedLinksCount?: number;
   };
   brokenLinks: BrokenLinkItem[];
   imageSummary: {
@@ -73,15 +86,17 @@ export interface PageAuditRecord {
   sitemapContext: {
     inSitemap: boolean;
     sitemapUrl?: string;
+    /** A false inSitemap value is inconclusive when discovery is incomplete. */
+    discoveryComplete?: boolean;
   };
   performanceSummary: {
     measured: boolean;
     labData?: {
       performanceScore: number;
-      firstContentfulPaintMs: number;
-      largestContentfulPaintMs: number;
-      cumulativeLayoutShift: number;
-      totalBlockingTimeMs: number;
+      firstContentfulPaintMs?: number;
+      largestContentfulPaintMs?: number;
+      cumulativeLayoutShift?: number;
+      totalBlockingTimeMs?: number;
     };
     fieldData?: {
       available: boolean;
@@ -102,6 +117,7 @@ export interface PageAuditRecord {
     validTo?: string;
     daysRemaining?: number;
     error?: string;
+    errorCode?: string;
   };
   securityHeaders: {
     strictTransportSecurity: string | null;
@@ -114,6 +130,11 @@ export interface PageAuditRecord {
   issues: AuditIssue[];
   score: number;
   auditedAt: string;
+  businessContext?: {
+    priorityPage: boolean;
+    pageType: 'conversion' | 'product' | 'service' | 'content' | 'general';
+    discoverySource: 'start' | 'priority' | 'sitemap' | 'link';
+  };
 }
 
 export interface BaselineIssue {
@@ -121,6 +142,7 @@ export interface BaselineIssue {
   severity: IssueSeverity;
   url: string;
   fingerprint: string;
+  evidenceHash?: string;
 }
 
 export interface BaselineStore {
@@ -130,6 +152,48 @@ export interface BaselineStore {
   summary: {
     pagesAudited: number;
     score: number;
+  };
+  coverageSignature?: string;
+}
+
+export interface FixQueueItem {
+  rank: number;
+  priority: 'P0' | 'P1' | 'P2' | 'P3';
+  ruleId: string;
+  severity: IssueSeverity;
+  owner: 'Developer' | 'SEO specialist' | 'Content editor';
+  affectedPages: number;
+  priorityPages: number;
+  urls: string[];
+  recommendation: string;
+  rationale: string;
+}
+
+export interface ReportOptions {
+  agencyName?: string;
+  clientName?: string;
+  brandColor?: string;
+  coverage?: {
+    crawlMode: 'website' | 'url_list';
+    pageLimit: number;
+    sitemapUrlsDiscovered: number;
+    sitemapDiscoveryComplete?: boolean;
+    failedSitemaps?: number;
+    sitemapLimitReached?: boolean;
+    skippedPages: number;
+    failedPages: number;
+    failedPageWrites?: number;
+    unresolvedRedirectPages?: number;
+    budgetLimited: boolean;
+    uncheckedLinks: number;
+    linkCheckTimeLimitReached: boolean;
+    unverifiedTlsPages?: number;
+    unverifiedLinks?: number;
+    htmlPagesAudited?: number;
+    externalLinksEnabled: boolean;
+    baselineReason: string;
+    priorityUrlsRequested: number;
+    priorityUrlsAudited: number;
   };
 }
 
@@ -146,13 +210,19 @@ export interface AuditSummary {
   unchangedIssues: number;
   materiallyChangedIssues: number;
   baselineCompared: boolean;
+  baselineSaved?: boolean;
   ciPassed: boolean;
   agentSummary: string;
+  branding?: { agencyName: string; clientName: string; brandColor: string };
+  coverage?: ReportOptions['coverage'];
+  fixQueue?: FixQueueItem[];
   reports: {
     jsonSummaryUrl: string;
     htmlReportUrl: string;
     pdfReportUrl?: string;
     csvReportUrl?: string;
+    fixQueueJsonUrl?: string;
+    fixQueueCsvUrl?: string;
     datasetId?: string;
   };
 }

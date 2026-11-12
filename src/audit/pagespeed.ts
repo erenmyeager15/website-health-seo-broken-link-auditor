@@ -1,192 +1,121 @@
 import https from 'node:https';
 import { URL } from 'node:url';
+import { withDeadline } from '../network/deadline.js';
 
 export interface PageSpeedResult {
   measured: boolean;
   labData?: {
     performanceScore: number;
-    firstContentfulPaintMs: number;
-    largestContentfulPaintMs: number;
-    cumulativeLayoutShift: number;
-    totalBlockingTimeMs: number;
+    firstContentfulPaintMs?: number;
+    largestContentfulPaintMs?: number;
+    cumulativeLayoutShift?: number;
+    totalBlockingTimeMs?: number;
   };
-  fieldData?: {
-    available: boolean;
-    lcpMs?: number;
-    fidMs?: number;
-    inpMs?: number;
-    cls?: number;
-  };
+  fieldData?: { available: boolean; lcpMs?: number; fidMs?: number; inpMs?: number; cls?: number };
   error?: string;
   skipped?: boolean;
   skipReason?: string;
 }
 
-/**
- * Redacts any occurrence of the PageSpeed API key from text or logs.
- */
 export function redactApiKey(text: string, apiKey?: string): string {
-  if (!apiKey || !apiKey.trim()) return text;
-  return text.split(apiKey).join('[REDACTED_API_KEY]');
+  if (!apiKey?.trim()) return text;
+  for (const value of new Set([apiKey, apiKey.trim(), encodeURIComponent(apiKey.trim())])) {
+    text = text.split(value).join('[REDACTED_API_KEY]');
+  }
+  return text;
 }
 
-/**
- * Fetches PageSpeed Insights performance lab and field metrics for a URL.
- * Automatically skips cleanly on quota limits, timeouts, network errors, or when quota exceeded.
- * Never logs or returns the secret API key.
- */
-export async function fetchPageSpeedMetrics(targetUrl: string, apiKey?: string): Promise<PageSpeedResult> {
-  return new Promise((resolve) => {
-    try {
-      const endpoint = new URL('https://www.googleapis.com/pagespeedonline/v5/runPagespeed');
-      endpoint.searchParams.set('url', targetUrl);
-      endpoint.searchParams.set('category', 'PERFORMANCE');
-      endpoint.searchParams.set('strategy', 'DESKTOP');
-      if (apiKey && apiKey.trim()) {
-        endpoint.searchParams.set('key', apiKey.trim());
-      }
+function object(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' ? value as Record<string, unknown> : {};
+}
 
-      const req = https.get(
-        endpoint,
-        {
-          timeout: 25000,
-          headers: {
-            'User-Agent': 'WebsiteHealthSEOBrokenLinkAuditor/1.0 (Apify)',
-            'Accept': 'application/json',
-          },
-        },
-        (res) => {
-          const statusCode = res.statusCode ?? 0;
-          const maxResponseBytes = 2 * 1024 * 1024;
-          const declaredLength = Number(res.headers['content-length'] ?? 0);
-          if (Number.isFinite(declaredLength) && declaredLength > maxResponseBytes) {
+function nonnegative(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/** Missing metrics remain unknown. A successful HTTP response is not a successful measurement. */
+export function parsePageSpeedMetrics(payload: unknown): PageSpeedResult {
+  const data = object(payload);
+  const metrics = object(object(data.loadingExperience).metrics);
+  const percentile = (name: string) => nonnegative(object(metrics[name]).percentile);
+  const cls = percentile('CUMULATIVE_LAYOUT_SHIFT_SCORE');
+  const fieldData: NonNullable<PageSpeedResult['fieldData']> = {
+    available: false,
+    lcpMs: percentile('LARGEST_CONTENTFUL_PAINT_MS'),
+    fidMs: percentile('FIRST_INPUT_DELAY_MS'),
+    inpMs: percentile('INTERACTION_TO_NEXT_PAINT'),
+    cls: cls === undefined ? undefined : cls / 100,
+  };
+  fieldData.available = Object.entries(fieldData).some(([key, value]) => key !== 'available' && value !== undefined);
+  const lighthouse = object(data.lighthouseResult);
+  const rawScore = object(object(lighthouse.categories).performance).score;
+  if (typeof rawScore !== 'number' || !Number.isFinite(rawScore) || rawScore < 0 || rawScore > 1 || lighthouse.runtimeError) {
+    return { measured: false, skipped: true, skipReason: 'PageSpeed did not return a valid completed performance score.', fieldData };
+  }
+  const audits = object(lighthouse.audits);
+  const metric = (name: string) => nonnegative(object(audits[name]).numericValue);
+  const round = (value: number | undefined) => value === undefined ? undefined : Math.round(value);
+  const labCls = metric('cumulative-layout-shift');
+  return {
+    measured: true,
+    labData: {
+      performanceScore: Math.round(rawScore * 100),
+      firstContentfulPaintMs: round(metric('first-contentful-paint')),
+      largestContentfulPaintMs: round(metric('largest-contentful-paint')),
+      cumulativeLayoutShift: labCls === undefined ? undefined : Number(labCls.toFixed(3)),
+      totalBlockingTimeMs: round(metric('total-blocking-time')),
+    },
+    fieldData,
+  };
+}
+
+export async function fetchPageSpeedMetrics(targetUrl: string, apiKey?: string, timeoutMs = 25_000): Promise<PageSpeedResult> {
+  const skipped = (reason: string): PageSpeedResult => ({
+    measured: false, skipped: true, skipReason: redactApiKey(reason, apiKey),
+  });
+  try {
+    const endpoint = new URL('https://www.googleapis.com/pagespeedonline/v5/runPagespeed');
+    endpoint.searchParams.set('url', targetUrl);
+    endpoint.searchParams.set('category', 'PERFORMANCE');
+    endpoint.searchParams.set('strategy', 'DESKTOP');
+    if (apiKey?.trim()) endpoint.searchParams.set('key', apiKey.trim());
+    return await withDeadline(async (signal) => new Promise<PageSpeedResult>((resolve) => {
+      let settled = false;
+      const finish = (value: PageSpeedResult) => { if (!settled) { settled = true; resolve(value); } };
+      const req = https.get(endpoint, {
+        signal, maxHeaderSize: 32 * 1024,
+        headers: { 'User-Agent': 'WebsiteHealthSEOBrokenLinkAuditor/1.0 (Apify)', Accept: 'application/json', 'Accept-Encoding': 'identity' },
+      }, (res) => {
+        res.once('error', (error) => finish(skipped(`PageSpeed response error: ${error.message}`)));
+        res.once('aborted', () => finish(skipped('PageSpeed response ended prematurely.')));
+        res.once('close', () => { if (!settled) finish(skipped('PageSpeed response closed before completion.')); });
+        const cap = 2 * 1024 * 1024;
+        if (Number(res.headers['content-length'] ?? 0) > cap) {
+          finish(skipped('PageSpeed response exceeded the 2 MiB safety limit.'));
+          res.destroy();
+          return;
+        }
+        let bytes = 0;
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => {
+          if (settled) return;
+          bytes += chunk.length;
+          if (bytes > cap) {
+            finish(skipped('PageSpeed response exceeded the 2 MiB safety limit.'));
             res.destroy();
-            resolve({
-              measured: false,
-              skipped: true,
-              skipReason: 'PageSpeed response exceeded the 2 MiB safety limit.',
-            });
+          } else chunks.push(chunk);
+        });
+        res.once('end', () => {
+          if (settled) return;
+          if (res.statusCode !== 200) {
+            finish(skipped(`PageSpeed API returned HTTP ${res.statusCode ?? 0}. ${res.statusCode === 429 ? 'Quota exceeded.' : ''}`));
             return;
           }
-
-          let body = '';
-          let receivedBytes = 0;
-          let responseTooLarge = false;
-
-          res.on('data', (chunk) => {
-            receivedBytes += Buffer.byteLength(chunk);
-            if (receivedBytes > maxResponseBytes) {
-              responseTooLarge = true;
-              res.destroy();
-              resolve({
-                measured: false,
-                skipped: true,
-                skipReason: 'PageSpeed response exceeded the 2 MiB safety limit.',
-              });
-              return;
-            }
-            body += chunk;
-          });
-
-          res.on('end', () => {
-            if (responseTooLarge) return;
-            if (statusCode === 429) {
-              resolve({
-                measured: false,
-                skipped: true,
-                skipReason: 'Google PageSpeed API quota exceeded (HTTP 429). Skipping cleanly without failing audit.',
-              });
-              return;
-            }
-
-            if (statusCode !== 200) {
-              const safeErr = redactApiKey(`PageSpeed API returned HTTP ${statusCode}: ${body.slice(0, 150)}`, apiKey);
-              resolve({
-                measured: false,
-                skipped: true,
-                skipReason: safeErr,
-              });
-              return;
-            }
-
-            try {
-              const data = JSON.parse(body);
-
-              // Extract lab data from Lighthouse audit metrics
-              const lighthouse = data.lighthouseResult;
-              let labData: PageSpeedResult['labData'];
-              if (lighthouse && lighthouse.categories?.performance) {
-                const score = (lighthouse.categories.performance.score ?? 0) * 100;
-                const audits = lighthouse.audits ?? {};
-                const fcp = audits['first-contentful-paint']?.numericValue ?? 0;
-                const lcp = audits['largest-contentful-paint']?.numericValue ?? 0;
-                const cls = audits['cumulative-layout-shift']?.numericValue ?? 0;
-                const tbt = audits['total-blocking-time']?.numericValue ?? 0;
-
-                labData = {
-                  performanceScore: Math.round(score),
-                  firstContentfulPaintMs: Math.round(fcp),
-                  largestContentfulPaintMs: Math.round(lcp),
-                  cumulativeLayoutShift: Number(cls.toFixed(3)),
-                  totalBlockingTimeMs: Math.round(tbt),
-                };
-              }
-
-              // Extract field data from Chrome User Experience Report (CrUX)
-              const loadingExperience = data.loadingExperience?.metrics;
-              let fieldData: PageSpeedResult['fieldData'];
-              if (loadingExperience && Object.keys(loadingExperience).length > 0) {
-                fieldData = {
-                  available: true,
-                  lcpMs: loadingExperience.LARGEST_CONTENTFUL_PAINT_MS?.percentile,
-                  fidMs: loadingExperience.FIRST_INPUT_DELAY_MS?.percentile,
-                  inpMs: loadingExperience.INTERACTION_TO_NEXT_PAINT?.percentile,
-                  cls: loadingExperience.CUMULATIVE_LAYOUT_SHIFT_SCORE?.percentile
-                    ? loadingExperience.CUMULATIVE_LAYOUT_SHIFT_SCORE.percentile / 100
-                    : undefined,
-                };
-              } else {
-                fieldData = { available: false };
-              }
-
-              resolve({
-                measured: true,
-                labData,
-                fieldData,
-              });
-            } catch (parseErr) {
-              resolve({
-                measured: false,
-                skipped: true,
-                skipReason: `Failed to parse PageSpeed JSON response: ${(parseErr as Error).message}`,
-              });
-            }
-          });
-        }
-      );
-
-      req.on('timeout', () => {
-        req.destroy();
-        resolve({
-          measured: false,
-          skipped: true,
-          skipReason: 'PageSpeed Insights request timed out after 25 seconds.',
+          try { finish(parsePageSpeedMetrics(JSON.parse(Buffer.concat(chunks).toString('utf8')))); }
+          catch { finish(skipped('PageSpeed returned an invalid JSON response.')); }
         });
       });
-
-      req.on('error', (err) => {
-        resolve({
-          measured: false,
-          skipped: true,
-          skipReason: redactApiKey(`PageSpeed request connection error: ${err.message}`, apiKey),
-        });
-      });
-    } catch (err) {
-      resolve({
-        measured: false,
-        skipped: true,
-        skipReason: redactApiKey(`PageSpeed error: ${(err as Error).message}`, apiKey),
-      });
-    }
-  });
+      req.once('error', (error) => finish(skipped(`PageSpeed connection error: ${error.message}`)));
+    }), timeoutMs, 'PageSpeed request');
+  } catch (error) { return skipped(error instanceof Error ? error.message : String(error)); }
 }

@@ -1,17 +1,38 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeUrl, isCrawlTrap } from '../src/crawler/url-normalizer.js';
-import { parseRobotsTxt, isAllowedByRobotsTxt } from '../src/crawler/robots-sitemap.js';
+import { parseRobotsTxt, isAllowedByRobotsTxt, robotsPolicyForResponse } from '../src/crawler/robots-sitemap.js';
 
 describe('Crawler Limits, Robots.txt & URL Deduplication', () => {
   test('Deterministic URL Normalization and Tracking Parameter Stripping', () => {
     const rawUrl = 'HTTPS://www.Example.com/path/?utm_source=google&b=2&gclid=12345&a=1#fragment';
     const normalized = normalizeUrl(rawUrl);
-    assert.equal(normalized, 'https://www.example.com/path?a=1&b=2');
+    assert.equal(normalized, 'https://www.example.com/path/?a=1&b=2');
 
-    // Root slash preservation vs subpath trailing slash stripping
+    // The server may distinguish both paths; they must not be merged before requesting.
     assert.equal(normalizeUrl('https://example.com/'), 'https://example.com/');
-    assert.equal(normalizeUrl('https://example.com/sub/'), 'https://example.com/sub');
+    assert.equal(normalizeUrl('https://example.com/sub/'), 'https://example.com/sub/');
+    assert.notEqual(normalizeUrl('https://example.com/sub/'), normalizeUrl('https://example.com/sub'));
+    assert.equal(normalizeUrl('https://example.com/?source=catalog&ref=product&utm_source=ad'), 'https://example.com/?ref=product&source=catalog');
+  });
+
+  test('Unavailable robots policies deny crawling; absent files allow it', () => {
+    const url = 'https://example.com/page';
+    for (const status of [undefined, 0, 100, 302, 307, 401, 403, 429, 451, 500, 503]) {
+      assert.equal(isAllowedByRobotsTxt(url, robotsPolicyForResponse(status, '', 'https://example.com/robots.txt')), false);
+    }
+    assert.equal(isAllowedByRobotsTxt(url, robotsPolicyForResponse(404, '', 'https://example.com/robots.txt')), true);
+    assert.equal(isAllowedByRobotsTxt(url, robotsPolicyForResponse(404, 'User-agent: *\nDisallow: /', 'https://example.com/robots.txt')), true);
+  });
+
+  test('Repeated functional query values retain their relative order and distinct routes', () => {
+    const forward = normalizeUrl('https://example.com/?z=2&sort=price&sort=name&a=1&utm_source=ad');
+    const reversed = normalizeUrl('https://example.com/?sort=name&sort=price&z=2&a=1');
+    assert.equal(forward, 'https://example.com/?a=1&sort=price&sort=name&z=2');
+    assert.equal(reversed, 'https://example.com/?a=1&sort=name&sort=price&z=2');
+    assert.notEqual(forward, reversed);
+    assert.deepEqual(new URL(forward).searchParams.getAll('sort'), ['price', 'name']);
+    assert.equal(normalizeUrl(forward), forward);
   });
 
   test('Crawl Trap & Loop Detection', () => {

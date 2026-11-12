@@ -8,3 +8,5 @@ storage
 npm-debug.log*
 *.log
 REVIEW-HANDOFF.md
+outputs
+tests

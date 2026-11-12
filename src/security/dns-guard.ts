@@ -4,9 +4,10 @@ import net from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
 import tls from 'node:tls';
-import zlib from 'node:zlib';
 import { URL } from 'node:url';
 import { isPrivateOrBlockedIp, isSameScope, validateUrlSafety } from './url-validator.js';
+import { withDeadline } from '../network/deadline.js';
+import { decodeResponseBody } from '../network/content-decoding.js';
 
 /**
  * Resolves all DNS A and AAAA records for a hostname and validates them against private/prohibited IP ranges.
@@ -121,6 +122,8 @@ export interface SecurePageResponse {
   statusCode: number;
   headers: http.IncomingHttpHeaders;
   body: string;
+  /** Decompressed bytes retained for declaration-aware HTML decoding; never stored in audit rows. */
+  bodyBytes: Buffer;
   finalUrl: string;
   redirectChain: string[];
 }
@@ -131,6 +134,7 @@ export interface SecurePageFetchOptions {
   maxBytes?: number;
   maxRedirects?: number;
   timeoutMs?: number;
+  isRequestAllowed?: (url: string) => Promise<boolean>;
 }
 
 /**
@@ -143,18 +147,20 @@ export async function secureFetchPage(urlStr: string, options: SecurePageFetchOp
   const maxRedirects = Math.min(Math.max(options.maxRedirects ?? 5, 0), 10);
   const timeoutMs = Math.min(Math.max(options.timeoutMs ?? 20_000, 1_000), 60_000);
 
-  return await fetchPageInternal(urlStr, {
+  return await withDeadline(async (signal) => fetchPageInternal(urlStr, {
     ...options,
     maxBytes,
     maxRedirects,
     timeoutMs,
-  }, [], new Set());
+    signal,
+  }, [], new Set()), timeoutMs, 'Page request');
 }
 
 interface InternalPageFetchOptions extends SecurePageFetchOptions {
   maxBytes: number;
   maxRedirects: number;
   timeoutMs: number;
+  signal: AbortSignal;
 }
 
 async function fetchPageInternal(
@@ -163,6 +169,7 @@ async function fetchPageInternal(
   redirectChain: string[],
   visited: Set<string>,
 ): Promise<SecurePageResponse> {
+  options.signal.throwIfAborted();
   if (visited.has(urlStr)) throw new Error(`Redirect loop detected at '${urlStr}'.`);
   if (redirectChain.length > options.maxRedirects) {
     throw new Error(`Redirect limit of ${options.maxRedirects} exceeded.`);
@@ -173,7 +180,11 @@ async function fetchPageInternal(
   if (!isSameScope(urlStr, options.allowedRegistrableDomain)) {
     throw new Error(`URL left the authorized registrable domain '${options.allowedRegistrableDomain}'.`);
   }
+  if (options.isRequestAllowed && !await options.isRequestAllowed(urlStr)) {
+    throw new Error(`ROBOTS_DISALLOWED: Request denied by robots.txt for '${urlStr}'.`);
+  }
   await resolveAndValidateHost(validated.hostname);
+  options.signal.throwIfAborted();
 
   return await new Promise<SecurePageResponse>((resolve, reject) => {
     const isHttps = validated.url.protocol === 'https:';
@@ -197,6 +208,7 @@ async function fetchPageInternal(
       {
         method: 'GET',
         agent,
+        signal: options.signal,
         maxHeaderSize: 32 * 1024,
         headers: {
           'User-Agent': 'WebsiteHealthSEOBrokenLinkAuditor/1.0 (+https://apify.com)',
@@ -243,6 +255,7 @@ async function fetchPageInternal(
           chunks.push(chunk);
         });
         response.once('error', (error) => fail(error));
+        response.once('aborted', () => fail(new Error('Page response ended prematurely.')));
         response.once('end', () => {
           if (settled) return;
           try {
@@ -250,13 +263,14 @@ async function fetchPageInternal(
             const contentEncoding = response.headers['content-encoding'];
             const decoded = decodeResponseBody(
               compressed,
-              Array.isArray(contentEncoding) ? contentEncoding[0] : contentEncoding,
+              Array.isArray(contentEncoding) ? contentEncoding.join(',') : contentEncoding,
               options.maxBytes,
             );
             finish({
               statusCode,
               headers: response.headers,
               body: decoded.toString('utf8'),
+              bodyBytes: decoded,
               finalUrl: urlStr,
               redirectChain,
             });
@@ -273,16 +287,6 @@ async function fetchPageInternal(
   });
 }
 
-function decodeResponseBody(body: Buffer, contentEncoding: string | undefined, maxBytes: number): Buffer {
-  const encoding = contentEncoding?.split(',')[0]?.trim().toLowerCase();
-  const zlibOptions = { maxOutputLength: maxBytes };
-  if (!encoding || encoding === 'identity') return body;
-  if (encoding === 'gzip' || encoding === 'x-gzip') return zlib.gunzipSync(body, zlibOptions);
-  if (encoding === 'deflate') return zlib.inflateSync(body, zlibOptions);
-  if (encoding === 'br') return zlib.brotliDecompressSync(body, zlibOptions);
-  throw new Error(`Unsupported content encoding '${contentEncoding}'.`);
-}
-
 export interface TlsInspectionResult {
   checked: boolean;
   valid?: boolean;
@@ -291,36 +295,73 @@ export interface TlsInspectionResult {
   validTo?: string;
   daysRemaining?: number;
   error?: string;
+  errorCode?: string;
+}
+
+const CERTIFICATE_VALIDATION_ERRORS = new Set([
+  'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_TLS_CERT_ALTNAME_FORMAT', 'HOSTNAME_MISMATCH', 'CERT_REVOKED',
+  'INVALID_CA', 'INVALID_PURPOSE', 'CERT_UNTRUSTED', 'CERT_REJECTED', 'CERT_SIGNATURE_FAILURE',
+  'CERT_CHAIN_TOO_LONG', 'PATH_LENGTH_EXCEEDED', 'ERROR_IN_CERT_NOT_BEFORE_FIELD',
+  'ERROR_IN_CERT_NOT_AFTER_FIELD', 'UNABLE_TO_DECRYPT_CERT_SIGNATURE', 'UNABLE_TO_DECODE_ISSUER_PUBLIC_KEY',
+]);
+
+/** Transport failure leaves validity unknown; only certificate-validation evidence proves invalidity. */
+export function classifyTlsInspectionError(error: unknown): TlsInspectionResult {
+  const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+    ? error.code : undefined;
+  const certificateError = code !== undefined && CERTIFICATE_VALIDATION_ERRORS.has(code);
+  return {
+    checked: certificateError,
+    ...(certificateError ? { valid: false } : {}),
+    error: error instanceof Error ? error.message : String(error),
+    ...(code ? { errorCode: code } : {}),
+  };
 }
 
 /** Performs a real certificate handshake using the same connection-time DNS guard. */
 export async function inspectTlsCertificate(urlStr: string, timeoutMs = 15_000): Promise<TlsInspectionResult> {
   try {
+    return await withDeadline(async (signal) => {
     const validated = validateUrlSafety(urlStr);
     if (validated.url.protocol !== 'https:') return { checked: false };
     await resolveAndValidateHost(validated.hostname);
+    signal.throwIfAborted();
 
     return await new Promise<TlsInspectionResult>((resolve) => {
       let settled = false;
       const finish = (value: TlsInspectionResult): void => {
         if (settled) return;
         settled = true;
+        signal.removeEventListener('abort', onAbort);
         resolve(value);
       };
 
       const socket = tls.connect({
         host: validated.hostname,
-        port: 443,
+        port: Number(validated.url.port || 443),
         servername: net.isIP(validated.hostname) ? undefined : validated.hostname,
         lookup: secureLookupHook as tls.ConnectionOptions['lookup'],
         rejectUnauthorized: true,
       });
+      const onAbort = () => socket.destroy(signal.reason instanceof Error ? signal.reason : new Error('TLS inspection aborted.'));
+      signal.addEventListener('abort', onAbort, { once: true });
 
-      socket.setTimeout(timeoutMs, () => socket.destroy(new Error(`TLS handshake timed out after ${timeoutMs}ms.`)));
+      socket.setTimeout(timeoutMs, () => socket.destroy(Object.assign(
+        new Error(`TLS handshake timed out after ${timeoutMs}ms.`), { code: 'ETIMEDOUT' },
+      )));
       socket.once('secureConnect', () => {
         const certificate = socket.getPeerCertificate();
         const validFromDate = certificate.valid_from ? new Date(certificate.valid_from) : undefined;
         const validToDate = certificate.valid_to ? new Date(certificate.valid_to) : undefined;
+        const datesKnown = Boolean(validFromDate && validToDate
+          && Number.isFinite(validFromDate.getTime()) && Number.isFinite(validToDate.getTime()));
+        if (socket.authorized && !datesKnown) {
+          socket.end();
+          finish({ checked: false, error: 'Certificate validity dates were unavailable; expiry could not be verified.' });
+          return;
+        }
         const now = Date.now();
         const daysRemaining = validToDate && Number.isFinite(validToDate.getTime())
           ? Math.floor((validToDate.getTime() - now) / 86_400_000)
@@ -343,10 +384,11 @@ export async function inspectTlsCertificate(urlStr: string, timeoutMs = 15_000):
           error: socket.authorized ? undefined : socket.authorizationError?.toString(),
         });
       });
-      socket.once('error', (error) => finish({ checked: true, valid: false, error: error.message }));
+      socket.once('error', (error) => finish(classifyTlsInspectionError(error)));
     });
+    }, timeoutMs, 'TLS inspection');
   } catch (error) {
-    return { checked: true, valid: false, error: (error as Error).message };
+    return classifyTlsInspectionError(error);
   }
 }
 
@@ -358,6 +400,8 @@ export interface SecureStatusCheckOptions {
   maxRedirects?: number;
   allowedRegistrableDomain?: string;
   agents?: ReturnType<typeof createSecureAgents>;
+  isRequestAllowed?: (url: string) => Promise<boolean>;
+  timeoutMs?: number;
 }
 
 export interface SecureStatusResult {
@@ -366,6 +410,7 @@ export interface SecureStatusResult {
   finalUrl: string;
   redirectChain: string[];
   errorMessage?: string;
+  blockedReason?: string;
 }
 
 export async function secureCheckUrlStatus(
@@ -379,13 +424,17 @@ export async function secureCheckUrlStatus(
   const visited = new Set<string>();
 
   try {
-    return await requestStatus(urlStr, method, {
+    return await withDeadline(async (signal) => requestStatus(urlStr, method, {
       agents,
       maxRedirects,
       allowedRegistrableDomain: options.allowedRegistrableDomain,
+      isRequestAllowed: options.isRequestAllowed,
       visited,
       redirectChain: [],
-    });
+      signal,
+    }), options.timeoutMs ?? 15_000, 'Link status check');
+  } catch (error) {
+    return { statusCode: 0, finalUrl: urlStr, redirectChain: [], errorMessage: (error as Error).message };
   } finally {
     if (ownsAgents) {
       agents.httpAgent.destroy();
@@ -400,6 +449,8 @@ interface InternalStatusOptions {
   allowedRegistrableDomain?: string;
   visited: Set<string>;
   redirectChain: string[];
+  isRequestAllowed?: (url: string) => Promise<boolean>;
+  signal: AbortSignal;
 }
 
 async function requestStatus(
@@ -419,11 +470,16 @@ async function requestStatus(
   options.visited.add(visitKey);
 
   try {
+    options.signal.throwIfAborted();
     const validated = validateUrlSafety(urlStr);
     if (options.allowedRegistrableDomain && !isSameScope(urlStr, options.allowedRegistrableDomain)) {
       throw new Error(`Redirect left the authorized registrable domain '${options.allowedRegistrableDomain}'.`);
     }
+    if (options.isRequestAllowed && !await options.isRequestAllowed(urlStr)) {
+      return { statusCode: 0, finalUrl: urlStr, redirectChain: options.redirectChain, blockedReason: 'robots_txt' };
+    }
     await resolveAndValidateHost(validated.hostname);
+    options.signal.throwIfAborted();
 
     return await new Promise<SecureStatusResult>((resolve) => {
       const isHttps = validated.url.protocol === 'https:';
@@ -435,6 +491,7 @@ async function requestStatus(
         {
           method,
           agent,
+          signal: options.signal,
           maxHeaderSize: 32 * 1024,
           headers: {
             'User-Agent': 'WebsiteHealthSEOBrokenLinkAuditor/1.0 (+https://apify.com)',

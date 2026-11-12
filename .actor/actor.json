@@ -1,9 +1,9 @@
 {
   "actorSpecification": 1,
   "name": "website-health-seo-broken-link-auditor",
-  "title": "Website SEO Audit & Broken Link Monitor",
-  "description": "Audit sites you own for technical SEO, broken links, redirects, indexability, TLS, security headers, PageSpeed, and regressions. Export prioritized JSON, HTML, PDF, and CSV reports.",
-  "version": "1.1",
+  "title": "Website SEO Audit & Broken Links — Agency Reports",
+  "description": "Agency SEO audits with branded HTML/PDF reports, grouped fix queues, priority landing-page checks, broken links, sitemap discovery, and reliable regression tracking. Export JSON and CSV.",
+  "version": "1.2",
   "dockerfile": "../Dockerfile",
   "input": "./INPUT_SCHEMA.json",
   "output": "./output_schema.json",

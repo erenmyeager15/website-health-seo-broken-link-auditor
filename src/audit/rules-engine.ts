@@ -1,5 +1,8 @@
 import crypto from 'node:crypto';
 import type { PageAuditRecord, AuditIssue, IssueSeverity } from '../types.js';
+import { getLinkFindingType } from './link-context.js';
+import { getDocumentBaseUrl, hasRelToken, readMetaContent, isHtmlContentType } from './page-context.js';
+import { getRegistrableDomain } from '../security/url-validator.js';
 
 /**
  * Generates a deterministic, stable SHA-256 fingerprint for an issue across runs.
@@ -37,18 +40,33 @@ function addIssue(
 export function evaluateLinkRules(record: PageAuditRecord): AuditIssue[] {
   const issues: AuditIssue[] = [];
   for (const brokenLink of record.brokenLinks) {
-    if ([401, 403, 429, 451].includes(brokenLink.statusCode ?? -1)) {
+    const findingType = getLinkFindingType(brokenLink);
+    const anchorEvidence = brokenLink.anchorText ? ` | Anchor: ${brokenLink.anchorText}` : '';
+    if (findingType === 'blocked') {
       addIssue(
         issues,
         'BLOCKED_LINK_INFO',
         'info',
         'LINKS',
-        `Link target returned HTTP ${brokenLink.statusCode} (Blocked/Restricted).`,
-        `Target: ${brokenLink.url} (Status: ${brokenLink.statusCode})`,
+        brokenLink.blockedReason === 'robots_txt' ? 'Link target was not requested because robots.txt denied access.'
+          : brokenLink.blockedReason ? 'Link target was not requested because URL safety checks denied access.'
+          : `Link target returned HTTP ${brokenLink.statusCode} (Blocked/Restricted).`,
+        `Target: ${brokenLink.url} (Status: ${brokenLink.statusCode ?? brokenLink.blockedReason})${anchorEvidence}`,
         'Classified as blocked/unavailable. Verify whether the target requires human verification or authentication.',
         record.url,
         `blocked-${brokenLink.url}`,
       );
+    } else if (findingType === 'unverified') {
+      addIssue(issues, 'LINK_UNVERIFIED', 'info', 'LINKS',
+        'Link availability could not be verified; this result does not establish a broken URL.',
+        `Target: ${brokenLink.url} | ${brokenLink.errorMessage || `Unresolved HTTP status: ${brokenLink.statusCode ?? 'unavailable'}`}${anchorEvidence}`,
+        'Retry verification within the authorized scope before changing or removing this link.',
+        record.url, `unverified-${brokenLink.url}`);
+    } else if (findingType === 'invalid') {
+      addIssue(issues, 'INVALID_LINK_TARGET', 'error', 'LINKS',
+        'Link target contains a malformed URL that could not be resolved.',
+        `Target: ${brokenLink.url} | ${brokenLink.errorMessage ?? 'Invalid URL'}${anchorEvidence}`,
+        'Correct the malformed href so it resolves to the intended page.', record.url, `invalid-${brokenLink.url}`);
     } else if (brokenLink.isExternal) {
       addIssue(
         issues,
@@ -56,7 +74,7 @@ export function evaluateLinkRules(record: PageAuditRecord): AuditIssue[] {
         'warning',
         'LINKS',
         'External link on this page is broken or unreachable.',
-        `Target: ${brokenLink.url} (Status: ${brokenLink.statusCode ?? `Error: ${brokenLink.errorMessage}`})`,
+        `Target: ${brokenLink.url} (Status: ${brokenLink.statusCode ?? `Error: ${brokenLink.errorMessage}`})${anchorEvidence}`,
         'Remove or update the broken external link.',
         record.url,
         `broken-ext-${brokenLink.url}`,
@@ -67,9 +85,9 @@ export function evaluateLinkRules(record: PageAuditRecord): AuditIssue[] {
         'BROKEN_INTERNAL_LINK',
         'error',
         'LINKS',
-        'Internal link on this page points to a broken or non-existent URL.',
-        `Target: ${brokenLink.url} (Status: ${brokenLink.statusCode ?? `Error: ${brokenLink.errorMessage}`})`,
-        'Fix the broken internal link or restore the missing target page.',
+        'Internal link on this page returned an HTTP error status.',
+        `Target: ${brokenLink.url} (Status: ${brokenLink.statusCode ?? `Error: ${brokenLink.errorMessage}`})${anchorEvidence}`,
+        'Check the HTTP error, then correct the link, restore a missing page, or repair the target server as appropriate.',
         record.url,
         `broken-int-${brokenLink.url}`,
       );
@@ -86,6 +104,13 @@ export function evaluatePageRules(record: PageAuditRecord, $: any): AuditIssue[]
   const url = record.url;
 
   // 1. HTTP Status & Redirect checks
+  if (record.statusCode >= 300 && record.statusCode < 400) {
+    addIssue(issues, 'PAGE_REDIRECT_UNRESOLVED', 'info', 'STATUS',
+      `Page returned HTTP ${record.statusCode} without reaching a verified destination.`,
+      `Unresolved response: HTTP ${record.statusCode} at ${url}`,
+      'Review the response and redirect Location, then verify the destination before treating the page as healthy.',
+      url, `unresolved-status-${record.statusCode}`);
+  }
   if (record.statusCode >= 400) {
     if (record.statusCode === 401 || record.statusCode === 403 || record.statusCode === 429 || record.statusCode === 451) {
       addIssue(
@@ -138,7 +163,7 @@ export function evaluatePageRules(record: PageAuditRecord, $: any): AuditIssue[]
       url,
       `redirect-hops`
     );
-  } else if (record.redirectChain.length > 2) {
+  } else if (record.redirectChain.length > 1) {
     addIssue(
       issues,
       'REDIRECT_CHAIN',
@@ -155,7 +180,7 @@ export function evaluatePageRules(record: PageAuditRecord, $: any): AuditIssue[]
   // Link checks run after the crawl; evaluateLinkRules() is appended then.
 
   // Only run HTML content checks if 200 OK and HTML content
-  if (record.statusCode !== 200 || !record.contentType.includes('text/html')) {
+  if (record.statusCode !== 200 || !isHtmlContentType(record.contentType)) {
     return issues;
   }
 
@@ -194,7 +219,7 @@ export function evaluatePageRules(record: PageAuditRecord, $: any): AuditIssue[]
         'SEO',
         `Page <title> tag exceeds recommended length (${titleLen} characters > 60).`,
         `Title: "${record.title}"`,
-        `Keep title tags under 60 characters to prevent truncation in search engine results pages.`,
+        `Review this long title for clarity and likely display truncation. Character counts are editorial hints; Google has no fixed title character limit.`,
         url,
         'title-long'
       );
@@ -284,7 +309,11 @@ export function evaluatePageRules(record: PageAuditRecord, $: any): AuditIssue[]
   }
 
   // 6. Canonical URLs
-  if (!record.canonicalUrl) {
+  if (record.canonicalError) {
+    addIssue(issues, 'CANONICAL_BROKEN', 'error', 'SEO',
+      'Canonical tag contains a URL that could not be resolved using the document base.',
+      record.canonicalError, 'Correct the canonical href and document base to identify a valid HTTP(S) URL.', url, 'canonical-broken');
+  } else if (!record.canonicalUrl) {
     addIssue(
       issues,
       'CANONICAL_MISSING',
@@ -300,15 +329,16 @@ export function evaluatePageRules(record: PageAuditRecord, $: any): AuditIssue[]
     try {
       const canonicalU = new URL(record.canonicalUrl, url);
       const pageU = new URL(url);
-      if (canonicalU.hostname !== pageU.hostname && !canonicalU.hostname.endsWith(`.${pageU.hostname}`) && !pageU.hostname.endsWith(`.${canonicalU.hostname}`)) {
+      if (!['http:', 'https:'].includes(canonicalU.protocol)) throw new Error('Canonical must use HTTP(S).');
+      if (getRegistrableDomain(canonicalU.hostname) !== getRegistrableDomain(pageU.hostname)) {
         addIssue(
           issues,
-          'CANONICAL_MISMATCH',
-          'error',
+          'CANONICAL_EXTERNAL',
+          'info',
           'SEO',
-          `Canonical link points to a completely different domain (${canonicalU.hostname}).`,
+          `Canonical target uses another registrable domain (${canonicalU.hostname}).`,
           `Canonical: ${record.canonicalUrl}`,
-          `Verify that the canonical URL correctly reflects the authorized domain and intended master version of this page.`,
+          'Confirm that cross-domain canonicalization is intentional and that this is the preferred version of duplicate content.',
           url,
           'canonical-domain-mismatch'
         );
@@ -355,7 +385,8 @@ export function evaluatePageRules(record: PageAuditRecord, $: any): AuditIssue[]
       'sitemap-conflict'
     );
   }
-  if (record.indexability.isIndexable && record.sitemapContext.sitemapUrl && !record.sitemapContext.inSitemap) {
+  if (record.indexability.isIndexable && record.sitemapContext.sitemapUrl && !record.sitemapContext.inSitemap
+    && record.sitemapContext.discoveryComplete !== false) {
     addIssue(
       issues,
       'SITEMAP_URL_MISSING',
@@ -384,7 +415,7 @@ export function evaluatePageRules(record: PageAuditRecord, $: any): AuditIssue[]
       'lang-missing'
     );
   }
-  const viewportMeta = $('meta[name="viewport"]').attr('content');
+  const viewportMeta = readMetaContent($, 'viewport');
   if (!viewportMeta || !viewportMeta.trim()) {
     addIssue(
       issues,
@@ -422,7 +453,7 @@ export function evaluatePageRules(record: PageAuditRecord, $: any): AuditIssue[]
   }
 
   // 10. Structured Data (JSON-LD) Syntax
-  $('script[type="application/ld+json"]').each((_: any, el: any) => {
+  $('script[type]').filter((_: any, el: any) => ($(el).attr('type') ?? '').split(';')[0].trim().toLowerCase() === 'application/ld+json').each((_: any, el: any) => {
     const rawJson = $(el).html();
     if (rawJson && rawJson.trim()) {
       try {
@@ -461,11 +492,13 @@ export function evaluatePageRules(record: PageAuditRecord, $: any): AuditIssue[]
   // 12. Mixed Content Check
   if (url.startsWith('https://')) {
     let mixedFound = false;
-    $('img[src], script[src], link[rel="stylesheet"][href], iframe[src]').each((_: any, el: any) => {
+    const baseUrl = getDocumentBaseUrl($, url);
+    $('img[src], script[src], link[href], iframe[src]').each((_: any, el: any) => {
+      if (el.name === 'link' && !hasRelToken($(el).attr('rel'), 'stylesheet')) return;
       const src = $(el).attr('src') || $(el).attr('href');
-      if (src && src.toLowerCase().startsWith('http://')) {
-        mixedFound = true;
-      }
+      if (!src) return;
+      try { if (new URL(src, baseUrl).protocol === 'http:') mixedFound = true; }
+      catch { /* A malformed resource does not establish HTTP mixed content. */ }
     });
     if (mixedFound) {
       addIssue(
@@ -482,8 +515,44 @@ export function evaluatePageRules(record: PageAuditRecord, $: any): AuditIssue[]
     }
   }
 
-  // 13. TLS Certificate Checks
-  if (record.tlsSummary.checked && record.tlsSummary.valid === false) {
+  issues.push(...evaluateTlsRules(record));
+
+  // 14. Informational Security-Header Checks
+  const missingHeaders: string[] = [];
+  if (!record.securityHeaders.strictTransportSecurity && url.startsWith('https://')) {
+    missingHeaders.push('Strict-Transport-Security (HSTS)');
+  }
+  if (!record.securityHeaders.contentSecurityPolicy) missingHeaders.push('Content-Security-Policy (CSP)');
+  if (!record.securityHeaders.xContentTypeOptions) missingHeaders.push('X-Content-Type-Options');
+  if (!record.securityHeaders.xFrameOptions) missingHeaders.push('X-Frame-Options');
+  if (!record.securityHeaders.referrerPolicy) missingHeaders.push('Referrer-Policy');
+  if (missingHeaders.length > 0) {
+    addIssue(issues, 'SECURITY_HEADER_MISSING', 'info', 'SECURITY',
+      `Informational: One or more recommended security response headers are not configured (${missingHeaders.join(', ')}).`,
+      `Missing headers: ${missingHeaders.join(', ')}`,
+      'Header checks are configuration observations, not a vulnerability assessment. Consider configuring HSTS, CSP, and X-Content-Type-Options according to OWASP guidelines to strengthen defense-in-depth.',
+      url, 'missing-sec-headers');
+  }
+  return issues;
+}
+
+/** TLS runs after the crawl so an optional connection check cannot discard a collected page. */
+export function evaluateTlsRules(record: PageAuditRecord): AuditIssue[] {
+  const issues: AuditIssue[] = [];
+  const url = record.url;
+  if (record.tlsSummary.error && record.tlsSummary.valid === undefined) {
+    addIssue(
+      issues,
+      'TLS_UNVERIFIED',
+      'info',
+      'SECURITY',
+      'TLS certificate inspection could not be completed; certificate validity is unverified.',
+      `Inspection error: ${record.tlsSummary.errorCode ?? 'unavailable'} | ${record.tlsSummary.error}`,
+      'Retry certificate inspection when connectivity is available. This result does not establish an invalid certificate.',
+      url,
+      'tls-unverified',
+    );
+  } else if (record.tlsSummary.checked && record.tlsSummary.valid === false) {
     addIssue(
       issues,
       'TLS_INVALID',
@@ -496,7 +565,7 @@ export function evaluatePageRules(record: PageAuditRecord, $: any): AuditIssue[]
       'tls-invalid'
     );
   } else if (record.tlsSummary.checked && typeof record.tlsSummary.daysRemaining === 'number') {
-    if (record.tlsSummary.daysRemaining <= 0) {
+    if (record.tlsSummary.valid !== true && record.tlsSummary.daysRemaining <= 0) {
       addIssue(
         issues,
         'TLS_EXPIRED',
@@ -521,38 +590,6 @@ export function evaluatePageRules(record: PageAuditRecord, $: any): AuditIssue[]
         'tls-expiring'
       );
     }
-  }
-
-  // 14. Informational Security-Header Checks
-  const missingHeaders: string[] = [];
-  if (!record.securityHeaders.strictTransportSecurity && url.startsWith('https://')) {
-    missingHeaders.push('Strict-Transport-Security (HSTS)');
-  }
-  if (!record.securityHeaders.contentSecurityPolicy) {
-    missingHeaders.push('Content-Security-Policy (CSP)');
-  }
-  if (!record.securityHeaders.xContentTypeOptions) {
-    missingHeaders.push('X-Content-Type-Options');
-  }
-  if (!record.securityHeaders.xFrameOptions) {
-    missingHeaders.push('X-Frame-Options');
-  }
-  if (!record.securityHeaders.referrerPolicy) {
-    missingHeaders.push('Referrer-Policy');
-  }
-
-  if (missingHeaders.length > 0) {
-    addIssue(
-      issues,
-      'SECURITY_HEADER_MISSING',
-      'info',
-      'SECURITY',
-      `Informational: One or more recommended security response headers are not configured (${missingHeaders.join(', ')}).`,
-      `Missing headers: ${missingHeaders.join(', ')}`,
-      `Header checks are configuration observations, not a vulnerability assessment. Consider configuring HSTS, CSP, and X-Content-Type-Options according to OWASP guidelines to strengthen defense-in-depth.`,
-      url,
-      `missing-sec-headers`
-    );
   }
 
   return issues;

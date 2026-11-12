@@ -1,0 +1,18 @@
+{
+  "startUrl": "https://example.com/",
+  "confirmAuthorizedUse": false,
+  "crawlMode": "url_list",
+  "priorityUrls": ["https://example.com/"],
+  "maxPages": 1,
+  "maxCrawlDepth": 0,
+  "maxInternalLinks": 25,
+  "checkExternalLinks": false,
+  "compareWithPreviousRun": true,
+  "baselineKey": "agency-priority-demo",
+  "agencyName": "Your agency",
+  "clientName": "Priority landing-page demo",
+  "brandColor": "#2563eb",
+  "generateHtmlReport": true,
+  "generatePdfReport": true,
+  "generateCsvReport": true
+}
