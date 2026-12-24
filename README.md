@@ -1,4 +1,4 @@
-# Website SEO Audit & Broken Links — Agency Reports
+# Website SEO Audit & Broken Links â€” Agency Reports
 
 Turn an authorized client website audit into a branded report and a practical fix queue. Find technical SEO issues and broken links, inspect priority landing pages, and compare repeat audits across the same URLs and settings.
 
@@ -17,7 +17,7 @@ Business priority uses your selected URLs and transparent URL-path hints. It doe
 
 ## Checks included
 
-HTTP status, redirects, broken internal links, optional external-link checks, titles, meta descriptions, headings, canonicals, Googlebot and general indexability directives, duplicate metadata on indexable pages, sitemap membership, missing image alt attributes, mixed content, Open Graph metadata, JSON-LD syntax, real TLS certificate expiry, and selected security headers.
+HTTP status, redirects, broken internal links, disclosed (unrequested) external-link targets, titles, meta descriptions, headings, canonicals, Googlebot and general indexability directives, duplicate metadata on indexable pages, sitemap membership, missing image alt attributes, mixed content, Open Graph metadata, JSON-LD syntax, real TLS certificate expiry, and selected security headers.
 
 Optional Google PageSpeed Insights provides lab and available field metrics. The crawler reads server HTML using Crawlee BasicCrawler and Cheerio; it does not render JavaScript. Title and description length checks are editorial hints, not fixed Google ranking requirements.
 
@@ -53,6 +53,8 @@ For a real client website, replace the URL and confirm authorization you already
 
 **Landing-page monitoring.** Set `crawlMode` to `url_list`, provide `priorityUrls`, and keep `maxPages` large enough to cover the starting page plus all selected pages. Only those pages are audited; optional bounded status checks may still inspect their link targets.
 
+**Strict URL-list release verification.** Set `crawlMode` to `exact_url_list` to request only `startUrl` and `priorityUrls` on one authorized origin. The same-origin robots policy is checked first; redirects are recorded without following them, and additional link checks, sitemap retrieval and PageSpeed requests are suppressed even if enabled. Exact mode preserves query parameter order and values, but URL fragments are not sent. Set `maxPages` and the event allowance to cover all selected URLs. The `CRAWL_COVERAGE` receipt includes each planned URL, fetched HTTP status, static HTML evidence (canonical match, H1 and table counts), terminal outcome and confirmed saved/charged counts. A missing or blocked URL, inconclusive static content, incomplete response or budget stop is not a clean exact-list run: evidence is saved when possible, the run fails, and the previous baseline is preserved. HTTP-only evidence cannot verify JavaScript-rendered content or arbitrary selectors.
+
 **Migration and release QA.** Audit priority pages before and after a deployment. Use `failOnSeverity` to fail on errors or critical findings after reports are saved. Changing the audited URLs or audit settings establishes a fresh baseline instead of claiming omitted findings were resolved.
 
 **Sitemap review.** Enable `crawlSitemap` in website mode to queue sitemap URLs after the starting and selected priority pages. A finite crawl cannot prove a page is orphaned; this option helps inspect URLs absent from the sampled navigation.
@@ -68,7 +70,7 @@ The current standard event price is **$0.005 per audited, non-blocked page ($5 p
 | Ten 100-page clients, four runs each | 4,000 | $20.00 |
 | Fifty selected pages checked daily for 30 days | 1,500 | $7.50 |
 
-Branded reports and fix queues have no additional Actor event fee. Blocked HTTP 401/403/429/451 responses, robots-denied URLs, failed requests without a useful response, and duplicate final pages are not paid page records. A useful HTTP 404/5xx audit can be billed because the status and findings are the result.
+Branded reports and fix queues have no additional Actor event fee. Blocked HTTP 401/403/407/429/451 responses, robots-denied URLs, failed requests without a useful response, and duplicate final pages are not paid page records. A useful HTTP 404/5xx audit can be billed because the status and findings are the result.
 
 Set maximum cost in Apify run options. Page requests are limited to the page events the budget can cover. Reports describe stored results. Additional link checks have a start-time budget of 10 seconds per collected page, with a 10-second minimum and 180-second maximum; in-flight bounded requests can finish afterwards. Unchecked targets are disclosed. Slow links and PageSpeed attempts can increase resource use.
 
@@ -81,15 +83,15 @@ Set maximum cost in Apify run options. Page requests are limited to the page eve
 | `maxPages` | 25 / max 250 | Maximum page requests; skips or duplicate redirects can yield fewer records |
 | `maxCrawlDepth` | 3 / max 10 | Link depth in website mode |
 | `maxLinksPerPage` | 100 / max 500 | Bounded link extraction |
-| `crawlMode` | `website` | Website crawl or `url_list` for selected pages |
-| `priorityUrls` | Empty / max 50 | Absolute URLs inside the authorized starting domain |
+| `crawlMode` | `website` | Website crawl, `url_list` for selected pages, or `exact_url_list` for strict scoped coverage |
+| `priorityUrls` | Empty / max 50 | Absolute URLs on the authorized starting origin |
 | `crawlSitemap` | `false` | Seed sitemap pages in website mode |
 | `maxInternalLinks` | 200 / max 2,000 | Additional internal status checks beyond crawled pages |
-| `checkExternalLinks` | `false` | Enable bounded external status checks |
-| `maxExternalLinks` | 250 / max 2,000 | Unique external-check cap |
+| `checkExternalLinks` | `false` | Legacy compatibility option; external targets are disclosed but not probed |
+| `maxExternalLinks` | 250 / max 2,000 | Legacy cap, retained for API compatibility |
 | `agencyName`, `clientName` | Empty / max 100 characters | Plain-text client report branding |
 | `brandColor` | Blue fallback | HTML accent in `#RRGGBB` format |
-| `includePerformance` | `false` | Enable Google PageSpeed Insights |
+| `includePerformance` | `false` | Enable Google PageSpeed Insights outside exact-list mode |
 | `pageSpeedApiKey` | Optional secret | User-provided Google API key; excluded from outputs |
 | `maxPerformancePages` | 1 / max 5 | Maximum PageSpeed attempts, including failed attempts |
 | `compareWithPreviousRun` | `true` | Enable private baseline comparison |
@@ -106,6 +108,7 @@ The dataset contains one page-audit record per stored useful response, including
 The run Key-Value Store contains:
 
 - `OUTPUT`: totals, change counts, coverage, branding, fix queue, CI status, and artifact URLs.
+- `CRAWL_COVERAGE`: terminal receipts for every planned URL (`saved`, `omitted`, `failed`, `skipped`, `blocked`, `budget-stopped`), discovered/planned/fetched/saved counts and confirmed page-event charges. Saved 404/5xx/3xx or static-empty responses are useful status observations, not verified healthy pages. Confirmed events exclude ambiguous writes, which can require checking the platform's dataset and billing records.
 - `FIX_QUEUE`: grouped JSON fixes with rank, priority, recommended owner, affected URLs, and rationale.
 - `report.html`: branded client report when HTML or PDF output is enabled.
 - `report.pdf`: optional PDF report.
@@ -120,7 +123,7 @@ Baselines store minimized issue metadata, fingerprints, evidence hashes, and a c
 
 The previous baseline is preserved when requests fail, pages are skipped or blocked, the link-check time limit is reached, the page allowance is reduced, or output is trimmed by the budget. Legacy baselines establish a fresh baseline once under the new coverage rules. A clean bounded report describes only its audited scope.
 
-`OUTPUT.baselineSaved` confirms whether the current results were persisted as a baseline. A baseline write failure leaves this flag false and includes an explicit reason in the JSON summary.
+`OUTPUT.baselineSaved` confirms whether the current results were persisted as a baseline. A baseline write failure leaves this flag false and includes an explicit reason in the JSON summary. An unreadable or malformed prior baseline is not treated as absent and is not overwritten. A second read before writing detects observed concurrent changes. The platform does not provide an atomic compare-and-swap here; serialize runs targeting the same baseline key rather than running them concurrently.
 
 Unresolved HTTP 3xx page responses receive informational `PAGE_REDIRECT_UNRESOLVED` findings and preserve the prior baseline. `coverage.unresolvedRedirectPages` counts these responses. Unresolved redirects while fetching `robots.txt` do not establish crawl permission; successfully followed redirects and absent robots files retain their normal behavior.
 
@@ -136,9 +139,9 @@ Exactly spending the allowance on the final requested page does not make an othe
 
 ## Authorization, controls, and limitations
 
-Audit websites you own or have explicit prior authorization to inspect. `confirmAuthorizedUse` confirms existing permission. Recursive crawling stays in the starting registrable domain; external targets receive bounded status checks only when enabled.
+Audit websites you own or have explicit prior authorization to inspect. `confirmAuthorizedUse` confirms existing permission. Recursive crawling, redirect hops, sitemaps and direct link probes stay on the authorized starting origin. External-origin targets, including subdomains, are disclosed but not requested; the older external-check input remains for compatibility.
 
-Robots.txt applies before page requests, redirect hops, sitemap requests, and link checks. A missing robots file permits crawling; failed or restricted robots retrieval conservatively denies requests. Private infrastructure, URL credentials, unsafe ports, unsafe DNS results, and unsafe redirects are blocked. HTTP bodies, sitemap traversal, depth, and link counts are bounded.
+Robots.txt applies before page requests, redirect hops, sitemap requests, and link checks. A genuine 404 or 410 robots file permits crawling; unreadable, unverified, restricted or other unexpected robots responses conservatively deny requests. Exact mode never follows policy redirects. Private infrastructure, URL credentials, unsafe ports, unsafe DNS results, and unsafe redirects are blocked. HTTP bodies, sitemap traversal, depth, and link counts are bounded.
 
 Sitemap locations decode escaped XML characters and numeric references, while custom entity declarations are rejected. Duplicate sitemap-index entries use one traversal slot. URL normalization preserves the order of repeated functional query values; reversing them can identify a different page. TLS inspection uses the same permitted port as the HTTPS URL, and initial DNS validation has a 15-second deadline.
 

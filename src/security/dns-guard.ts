@@ -133,6 +133,7 @@ export interface SecurePageFetchOptions {
   agents: ReturnType<typeof createSecureAgents>;
   maxBytes?: number;
   maxRedirects?: number;
+  followRedirects?: boolean;
   timeoutMs?: number;
   isRequestAllowed?: (url: string) => Promise<boolean>;
 }
@@ -218,7 +219,20 @@ async function fetchPageInternal(
       },
       (response) => {
         const statusCode = response.statusCode ?? 0;
+        // A refusal is terminal at headers; an oversized, truncated, or
+        // malformed block body must never turn it into a retryable failure.
+        if ([401,403,407,429,451].includes(statusCode)) {
+          finish({statusCode,headers:{},body:'',bodyBytes:Buffer.alloc(0),finalUrl:urlStr,redirectChain});
+          response.once('error',()=>{});
+          response.destroy();
+          return;
+        }
         const location = response.headers.location;
+        if (statusCode >= 300 && statusCode < 400 && location && options.followRedirects === false) {
+          response.destroy();
+          finish({statusCode,headers:response.headers,body:'',bodyBytes:Buffer.alloc(0),finalUrl:urlStr,redirectChain});
+          return;
+        }
         if (statusCode >= 300 && statusCode < 400 && location) {
           response.destroy();
           let nextUrl: string;

@@ -16,7 +16,7 @@ export interface ActorInput {
   generatePdfReport?: boolean;
   generateCsvReport?: boolean;
   failOnSeverity?: 'none' | 'error' | 'critical';
-  crawlMode?: 'website' | 'url_list';
+  crawlMode?: 'website' | 'url_list' | 'exact_url_list';
   priorityUrls?: string[];
   crawlSitemap?: boolean;
   agencyName?: string;
@@ -174,7 +174,7 @@ export interface ReportOptions {
   clientName?: string;
   brandColor?: string;
   coverage?: {
-    crawlMode: 'website' | 'url_list';
+    crawlMode: 'website' | 'url_list' | 'exact_url_list';
     pageLimit: number;
     sitemapUrlsDiscovered: number;
     sitemapDiscoveryComplete?: boolean;
@@ -194,6 +194,13 @@ export interface ReportOptions {
     baselineReason: string;
     priorityUrlsRequested: number;
     priorityUrlsAudited: number;
+    plannedUrls?: number;
+    discoveredUrls?: number;
+    fetchedUrls?: number;
+    confirmedSavedUrls?: number;
+    confirmedChargedEvents?: number;
+    auditStatus?: 'complete'|'partial'|'empty';
+    sitemapDiscoverySkipped?: boolean;
   };
 }
 

@@ -24,6 +24,29 @@ const input: ActorInput = {
   generateHtmlReport: false, generatePdfReport: false, generateCsvReport: false,
 };
 const scenario = process.env.SEO_DEBUG_SCENARIO;
+const exactTwenty = scenario === 'strict-twenty' || scenario === 'strict-twenty-budget';
+if(exactTwenty){
+  input.startUrl='https://example.com/audit-00?utm_source=fixture&b=2&a=1';
+  input.crawlMode='exact_url_list';
+  input.priorityUrls=Array.from({length:19},(_,index)=>'https://example.com/audit-'+String(index+1).padStart(2,'0'));
+  input.maxPages=20;
+  input.maxInternalLinks=200;
+  input.checkExternalLinks=true;
+  input.maxExternalLinks=200;
+  input.crawlSitemap=true;
+  input.includePerformance=true;
+  input.generateHtmlReport=true;
+}
+const strictSingle=scenario==='strict-one-complete'||scenario==='strict-zero-allowance';
+const strictRefused=['strict-refused','strict-refused-oversize','strict-refused-invalid-body','strict-refused-407'].includes(scenario??'');
+if(strictSingle||strictRefused){
+  input.crawlMode='exact_url_list';
+  input.priorityUrls=strictRefused?['https://example.com/second','https://example.com/third']:[];
+  input.maxPages=10;
+  input.generateHtmlReport=true;
+  input.crawlSitemap=true;
+  input.includePerformance=true;
+}
 const linkScenarios = ['link-failure', 'blocked-link', 'policy-link', 'invalid-link', 'redirect-link'];
 const htmlScenarios = ['document-base', 'invalid-canonical', 'mixed-base'];
 const responseScenarios = ['charset-header', 'charset-meta', 'stacked-content', 'mime-parameter'];
@@ -59,14 +82,21 @@ if (scenario === 'trailing-links') {
   input.maxCrawlDepth = 1;
 }
 if (scenario === 'page-redirect' || scenario === 'storage-failure') input.generateHtmlReport = true;
-let remaining = scenario === 'trimmed' ? 2 : input.maxPages ?? 3;
+let remaining = scenario === 'trimmed' ? 2 : scenario==='strict-twenty-budget'?3:scenario==='strict-one-complete'?1:scenario==='strict-zero-allowance'?0:input.maxPages ?? 3;
 const rows: PageAuditRecord[] = [], failures: string[] = [];
 const output = new Map<string, unknown>();
 let baseline: BaselineStore | undefined = process.env.SEO_DEBUG_BASELINE
   ? JSON.parse(process.env.SEO_DEBUG_BASELINE) as BaselineStore : undefined;
+let baselineReads=0,baselineWrites=0;
 const baselineStore = {
-  getValue: async () => baseline,
-  setValue: async (_key: string, value: BaselineStore) => { baseline = value; },
+  getValue: async () => {
+    baselineReads++;
+    if(scenario==='baseline-read-failed')throw new Error('Synthetic baseline read failure');
+    if(scenario==='baseline-malformed')return {domain:'example.com',issues:[]};
+    if(scenario==='baseline-changed'&&baselineReads>1)return {...baseline!,updatedAt:'2026-12-24T00:00:00.000Z'};
+    return baseline;
+  },
+  setValue: async (_key: string, value: BaselineStore) => { baselineWrites++;baseline = value; },
 };
 mock.method(Actor, 'init', async () => {});
 mock.method(Actor, 'exit', async () => {});
@@ -113,6 +143,40 @@ mock.method(https, 'request', (url: URL, options: { method?: string }, callback:
           response.emit('data', body);
           response.emit('end');
         };
+        if(exactTwenty){
+          if(url.pathname==='/robots.txt'){
+            serve(200,Buffer.from('User-agent: *\nDisallow: /audit-05\nSitemap: https://example.com/sitemap.xml'),{'content-type':'text/plain'});
+            return;
+          }
+          if(url.pathname==='/sitemap.xml'){
+            const extras=Array.from({length:100},(_,idx)=>'<url><loc>https://example.com/extra-'+idx+'</loc></url>').join('');
+            serve(200,Buffer.from('<urlset>'+extras+'</urlset>'),{'content-type':'application/xml'});
+            return;
+          }
+          if(url.pathname==='/audit-04'){serve(404,Buffer.from('Not found'),{'content-type':'text/html'});return;}
+          if(url.pathname==='/audit-06'){serve(302,Buffer.from(''),{'location':'/off-list','content-type':'text/html'});return;}
+          if(url.pathname==='/audit-19'){serve(403,Buffer.from('Denied'),{'content-type':'text/plain'});return;}
+          const canonical=url.pathname==='/audit-01'?'https://example.com/wrong-canonical':url.href.replace(/&/g,'&amp;');
+          const body=url.pathname==='/audit-03'?'<div id="app"></div><script src="/outside-script"></script>'
+            : (url.pathname==='/audit-02'?'<p>Static fixture has no heading or table.</p>':'<h1>Fixture heading</h1><table><tr><td>Verified static cell</td></tr></table>')
+              +'<a href="/unplanned">Unplanned</a><a href="https://foreign.invalid/path">Foreign</a><a href="https://u:secret@example.com/x">Unsafe credentials</a>';
+          serve(200,Buffer.from('<html lang="en"><head><title>Fixture selected page</title><link rel="canonical" href="'+canonical+'"></head><body>'+body+'</body></html>'),{'content-type':'text/html'});
+          return;
+        }
+        if(strictRefused&&url.pathname==='/'){
+          const status=scenario==='strict-refused-407'?407:403;
+          serve(status,Buffer.from('invalid compressed response'),scenario==='strict-refused-oversize'?{'content-length':'999999999'}:{'content-encoding':'gzip'});
+          return;
+        }
+        if(['robots-invalid-agent','robots-invalid-group'].includes(scenario??'')&&url.pathname==='/robots.txt'){
+          serve(200,Buffer.from(scenario==='robots-invalid-agent'?'User-agent:\nDisallow: /':'Sitemap: https://example.com/sitemap.xml\nDisallow: /'),{'content-type':'text/plain'});return;
+        }
+        if(scenario==='sitemap-refused'&&url.pathname==='/robots.txt'){
+          serve(200,Buffer.from('User-agent: *\nAllow: /\nSitemap: https://example.com/another.xml'),{'content-type':'text/plain'});return;
+        }
+        if(scenario==='sitemap-refused'&&url.pathname==='/sitemap.xml'){
+          serve(403,Buffer.from('Denied'),{'content-length':'999999999','content-encoding':'gzip'});return;
+        }
         if (scenario === 'robots-compressed' && url.pathname === '/robots.txt') {
           serve(200, brotliCompressSync(gzipSync(Buffer.from('User-agent: *\nDisallow: /'))),
             { 'content-type': 'text/plain', 'content-encoding': 'gzip, br' });
@@ -138,7 +202,7 @@ mock.method(https, 'request', (url: URL, options: { method?: string }, callback:
           return;
         }
         const missing = ['/robots.txt', '/sitemap.xml'].includes(url.pathname);
-        const status = ['robots-redirect', 'robots-resolved'].includes(scenario ?? '') && url.pathname === '/robots.txt' ? 302
+        const status = strictRefused && url.pathname==='/' ? 403 : ['robots-redirect', 'robots-resolved'].includes(scenario ?? '') && url.pathname === '/robots.txt' ? 302
           : scenario === 'page-resolved' && !missing && url.pathname === '/' ? 302
           : scenario === 'page-redirect' && !missing ? 302
           : scenario === 'blocked-link' && url.pathname === '/target' ? 403
@@ -194,4 +258,4 @@ await import('../../src/main.js');
 if (process.env.SEO_DEBUG_REPORT_PATH && output.get('report.pdf')) {
   writeFileSync(process.env.SEO_DEBUG_REPORT_PATH, output.get('report.pdf') as Buffer);
 }
-process.stdout.write(`SEO_DEBUG_RESULT=${JSON.stringify({ rows, summary: output.get('OUTPUT'), baseline, failures, requests, html: output.get('report.html') })}\n`);
+process.stdout.write(`SEO_DEBUG_RESULT=${JSON.stringify({ rows, summary: output.get('OUTPUT'), coverageReceipt:output.get('CRAWL_COVERAGE'),baseline, baselineWrites, failures, requests,pushAttempts, html: output.get('report.html') })}\n`);

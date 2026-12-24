@@ -5,6 +5,7 @@ import {
   validateAuthorization,
   isPrivateOrBlockedIp,
   validateUrlSafety,
+  isSameOrigin,
   parseAndNormalizeHostname,
 } from '../src/security/url-validator.js';
 import { isBlockedDomain } from '../src/security/blocklist.js';
@@ -120,4 +121,13 @@ describe('Security & SSRF Protections', () => {
       });
     });
   });
+});
+
+test('Credential-bearing URLs fail without disclosing values and exact origins stay distinct',()=>{
+ for(const url of ['https://example.com/?access_token=fixture-secret','https://example.com/?sessionId=fixture-secret','https://name:fixture-secret@example.com/']){
+  assert.throws(()=>validateUrlSafety(url),(error:unknown)=>error instanceof Error&&!error.message.includes('fixture-secret'));
+ }
+ assert.equal(isSameOrigin('https://www.example.com/p','https://example.com'),false);
+ assert.equal(isSameOrigin('http://example.com/p','https://example.com'),false);
+ assert.equal(isSameOrigin('https://example.com:443/p','https://example.com'),true);
 });

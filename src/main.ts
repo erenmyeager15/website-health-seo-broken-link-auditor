@@ -3,13 +3,14 @@ import { BasicCrawler } from '@crawlee/basic';
 import { load } from 'cheerio';
 import { URL } from 'node:url';
 import type { AuditIssue, ActorInput, BrokenLinkItem, PageAuditRecord } from './types.js';
-import { validateAuthorization, validateUrlSafety, isSameScope } from './security/url-validator.js';
+import { validateAuthorization, validateUrlSafety, isSameOrigin } from './security/url-validator.js';
 import {
   createSecureAgents,
   resolveAndValidateHost,
   secureCheckUrlStatus,
   secureFetchPage,
 } from './security/dns-guard.js';
+import { CoverageLedger, literalAuditUrl } from './crawler/coverage-ledger.js';
 import { normalizeUrl, isCrawlTrap } from './crawler/url-normalizer.js';
 import { selectAdditionalLinkTargets } from './crawler/link-targets.js';
 import { fetchRobotsTxt, fetchSitemapGraph, isAllowedByRobotsTxt } from './crawler/robots-sitemap.js';
@@ -37,9 +38,16 @@ interface LinkStatus {
   blockedReason?: string;
 }
 
-const BLOCKED_STATUSES = new Set([401, 403, 429, 451]);
+const BLOCKED_STATUSES = new Set([401, 403, 407, 429, 451]);
 
 await Actor.init();
+let coverageLedger: CoverageLedger | undefined;
+let coverageStored = false;
+async function persistCoverage():Promise<void>{
+  if (!coverageLedger || coverageStored) return;
+  await Actor.setValue('CRAWL_COVERAGE',coverageLedger.snapshot());
+  coverageStored=true;
+}
 
 try {
   const rawInput = await Actor.getInput<ActorInput>() ?? {
@@ -48,14 +56,17 @@ try {
   };
 
   if (!rawInput.startUrl) throw new Error('startUrl parameter is required.');
-  validateAuthorization(rawInput.startUrl, rawInput.confirmAuthorizedUse === true);
   const { url: startUrlObject, registrableDomain } = validateUrlSafety(rawInput.startUrl);
-  const startUrlNormalized = normalizeUrl(startUrlObject.href);
+  validateAuthorization(startUrlObject.href, rawInput.confirmAuthorizedUse === true);
+  const startOrigin = startUrlObject.origin;
 
   const requestedMaxPages = clamp(rawInput.maxPages ?? 25, 1, 250);
   const maxCrawlDepth = clamp(rawInput.maxCrawlDepth ?? 3, 0, 10);
   const maxLinksPerPage = clamp(rawInput.maxLinksPerPage ?? 100, 1, 500);
-  const checkExternalLinks = rawInput.checkExternalLinks ?? false;
+  const checkExternalLinksRequested = rawInput.checkExternalLinks ?? false;
+  // The start-site authorization never authorizes third-party hosts.
+  const checkExternalLinks = false;
+  if(checkExternalLinksRequested)log.warning('External-origin links are listed but not probed without separate authorization.');
   const maxExternalLinks = clamp(rawInput.maxExternalLinks ?? 250, 0, 2_000);
   const maxInternalLinks = clamp(rawInput.maxInternalLinks ?? 200, 0, 2_000);
   const includePerformance = rawInput.includePerformance ?? false;
@@ -66,18 +77,27 @@ try {
   const generateCsvReport = rawInput.generateCsvReport ?? true;
   const failOnSeverity = rawInput.failOnSeverity ?? 'none';
   const crawlMode = rawInput.crawlMode ?? 'website';
-  if (!['website', 'url_list'].includes(crawlMode)) throw new Error('crawlMode must be website or url_list.');
+  if (!['website', 'url_list', 'exact_url_list'].includes(crawlMode)) throw new Error('crawlMode must be website, url_list or exact_url_list.');
+  const exactMode = crawlMode === 'exact_url_list';
+  const normalizeForAudit = exactMode ? literalAuditUrl : normalizeUrl;
+  const startUrlNormalized = normalizeForAudit(startUrlObject.href);
+  const ledger = new CoverageLedger(crawlMode);
+  coverageLedger = ledger;
   if (!['none', 'error', 'critical'].includes(failOnSeverity)) throw new Error('Invalid failOnSeverity.');
   const crawlSitemap = (rawInput.crawlSitemap ?? false) && crawlMode === 'website';
   const priorityUrls = [...new Set((rawInput.priorityUrls ?? []).map((url) => {
     validateUrlSafety(url);
-    if (!isSameScope(url, registrableDomain)) throw new Error('Every priority URL must be inside the authorized startUrl domain.');
-    if (isCrawlTrap(url).isTrap) throw new Error(`Priority URL is a crawl trap: ${url}`);
-    return normalizeUrl(url);
+    if (!isSameOrigin(url, startOrigin)) throw new Error('Every priority URL must share the authorized startUrl origin.');
+    if (isCrawlTrap(url).isTrap) throw new Error('Priority URL is a crawl trap.');
+    return normalizeForAudit(url);
   }))];
   if (priorityUrls.length > 50) throw new Error('At most 50 priority URLs are allowed.');
+  const explicitSeeds=[startUrlNormalized,...priorityUrls.filter(url=>url!==startUrlNormalized)];
+  for(const url of explicitSeeds)ledger.plan(url);
   const paidPageAllowance = getPageAuditAllowance(requestedMaxPages);
   if (paidPageAllowance < 1) {
+    ledger.finishPending('budget-stopped','initial_page_event_budget_exhausted');
+    await persistCoverage();
     throw new Error('The run maximum cost cannot cover one page-audited event. Increase the run budget and try again.');
   }
   const maxPages = Math.min(requestedMaxPages, paidPageAllowance);
@@ -88,7 +108,7 @@ try {
     maxCrawlDepth,
     maxLinksPerPage,
     checkExternalLinks,
-    includePerformance,
+    includePerformance:!exactMode&&includePerformance,
   });
 
   await withDeadline(async () => resolveAndValidateHost(startUrlObject.hostname), 15_000, 'Initial DNS validation');
@@ -98,22 +118,32 @@ try {
     const origin = new URL(urlStr).origin;
     let promise = robotsCache.get(origin);
     if (!promise) {
-      promise = fetchRobotsTxt(urlStr);
+      promise = fetchRobotsTxt(urlStr,exactMode);
       robotsCache.set(origin, promise);
     }
     return promise;
   };
-  const isRequestAllowed = async (url: string) => isAllowedByRobotsTxt(url, await getRobotsForUrl(url));
+  let sourceRefused=false;
+  const explicitAllowed=new Set(explicitSeeds);
+  const isRequestAllowed = async (url: string) => {
+    if(sourceRefused)throw new Error('SCOPE_DISALLOWED: Source refused prior access.');
+    if (!isSameOrigin(url,startOrigin)) throw new Error('SCOPE_DISALLOWED: URL left the authorized origin.');
+    return isAllowedByRobotsTxt(url, await getRobotsForUrl(url));
+  };
+  const isPageRequestAllowed=async (url:string)=>{
+    if (exactMode&&!explicitAllowed.has(normalizeForAudit(url)))throw new Error('SCOPE_DISALLOWED: URL is not in the exact list.');
+    return isRequestAllowed(url);
+  };
 
   const startRobots = await getRobotsForUrl(startUrlNormalized);
   const sitemapUrls = new Set<string>();
   let discoveredSitemapUrl: string | undefined;
   const defaultSitemapUrl = `${startUrlObject.protocol}//${startUrlObject.host}/sitemap.xml`;
-  const sitemapCandidates = [...new Set([defaultSitemapUrl, ...startRobots.sitemapUrls])]
-    .filter((url) => isSameScope(url, registrableDomain));
+  const sitemapCandidates = exactMode ? [] : [...new Set([defaultSitemapUrl, ...startRobots.sitemapUrls])]
+    .filter((url) => isSameOrigin(url, startOrigin));
   let sitemapLimitReached = sitemapCandidates.length > 5;
-  let sitemapDiscoveryComplete = !sitemapLimitReached
-    && startRobots.sitemapUrls.every((url) => isSameScope(url, registrableDomain));
+  let sitemapDiscoveryComplete = !exactMode && !sitemapLimitReached
+    && startRobots.sitemapUrls.every((url) => isSameOrigin(url, startOrigin));
   let failedSitemaps = 0;
 
   for (const sitemapCandidate of sitemapCandidates.slice(0, 5)) {
@@ -125,22 +155,34 @@ try {
       isRequestAllowed,
       allowMissingRoot: sitemapCandidate === defaultSitemapUrl && !startRobots.sitemapUrls.includes(sitemapCandidate),
     });
-    for (const url of discovered.urls) sitemapUrls.add(normalizeUrl(url));
+    for (const url of discovered.urls) {
+      if(!isSameOrigin(url,startOrigin)){sitemapDiscoveryComplete=false;continue;}
+      const normalized=normalizeForAudit(url);sitemapUrls.add(normalized);ledger.discover(normalized);
+    }
     if (discovered.urls.size > 0 && !discoveredSitemapUrl) discoveredSitemapUrl = sitemapCandidate;
     sitemapDiscoveryComplete &&= discovered.complete;
     failedSitemaps += discovered.failedSitemaps;
     sitemapLimitReached ||= discovered.limitReached;
+    if(discovered.refusalStatus!==undefined){
+      sourceRefused=true;
+      log.warning('Sitemap request was refused; no further source probes will be attempted.');
+      break;
+    }
   }
   log.info(`Loaded ${sitemapUrls.size} in-scope sitemap URL(s).`);
 
-  const loadedBaseline = compareWithPreviousRun
+  const baselineRead = compareWithPreviousRun
     ? await loadBaseline(registrableDomain, rawInput.baselineKey)
     : undefined;
+  const loadedBaseline=baselineRead?.status==='loaded'?baselineRead.baseline:undefined;
 
   const secureAgents = createSecureAgents();
-  const seeds = [startUrlNormalized, ...priorityUrls.filter((url) => url !== startUrlNormalized)];
+  const seeds = [...explicitSeeds];
   if (crawlSitemap) seeds.push(...[...sitemapUrls].filter((url) => !seeds.includes(url) && !isCrawlTrap(url).isTrap));
   const seedUrls = seeds.slice(0, maxPages);
+  for(const url of seedUrls)ledger.plan(url);
+  for(const url of explicitSeeds.slice(maxPages))ledger.terminal(url,maxPages<requestedMaxPages?'budget-stopped':'omitted',maxPages<requestedMaxPages?'paid_page_allowance':'requested_page_limit');
+  const recordRequestedUrls=new Map<PageAuditRecord,string>();
   const seenRequestedUrls = new Set<string>(seedUrls);
   const seenFinalUrls = new Set<string>();
   const pageRecords: PageAuditRecord[] = [];
@@ -153,21 +195,23 @@ try {
 
   try {
     const crawler = new BasicCrawler({
-      maxConcurrency: 2,
+      maxConcurrency: 1,
       minConcurrency: 1,
       sameDomainDelaySecs: 1,
-      maxRequestRetries: 1,
+      maxRequestRetries: exactMode ? 0 : 1,
       retryOnBlocked: false,
       useSessionPool: false,
       requestHandlerTimeoutSecs: 45,
       maxRequestsPerCrawl: maxPages,
       requestHandler: async ({ request }) => {
         const requestedUrl = request.url;
-        const requestedNormalized = normalizeUrl(requestedUrl);
+        const requestedNormalized = normalizeForAudit(requestedUrl);
         const depth = Number(request.userData.depth ?? 0);
+        if(sourceRefused){skippedPages++;ledger.terminal(requestedNormalized,'blocked','prior_source_refusal');return;}
         const trap = isCrawlTrap(requestedUrl);
         if (trap.isTrap) {
           skippedPages++;
+          ledger.terminal(requestedNormalized,'skipped','crawl_trap');
           log.info(`Skipped crawl trap (${trap.reason}): ${requestedUrl}`);
           return;
         }
@@ -176,19 +220,24 @@ try {
         if (!isAllowedByRobotsTxt(requestedUrl, robotsData)) {
           skippedPages++;
           linkStatuses.set(requestedNormalized, { blocked: true, blockedReason: 'robots_txt' });
+          ledger.terminal(requestedNormalized,'blocked','robots_txt');
           log.info(`Skipped URL disallowed by robots.txt: ${requestedUrl}`);
           return;
         }
 
-        const response = await secureFetchPage(requestedUrl, {
-          allowedRegistrableDomain: registrableDomain,
-          agents: secureAgents,
-          maxBytes: 5 * 1024 * 1024,
-          maxRedirects: 5,
-          timeoutMs: 20_000,
-          isRequestAllowed,
-        });
-        const finalNormalized = normalizeUrl(response.finalUrl);
+        let response:Awaited<ReturnType<typeof secureFetchPage>>;
+        try {
+          response=await secureFetchPage(requestedUrl,{
+            allowedRegistrableDomain:registrableDomain,agents:secureAgents,maxBytes:5*1024*1024,
+            maxRedirects:5,followRedirects:!exactMode,timeoutMs:20_000,isRequestAllowed:isPageRequestAllowed
+          });
+        } catch(error) {
+          const msg=error instanceof Error?error.message:'';
+          if(/ROBOTS_DISALLOWED|SCOPE_DISALLOWED|unsafe redirect|redirect limit|left the authorized/i.test(msg))request.noRetry=true;
+          throw error;
+        }
+        const finalNormalized=normalizeForAudit(response.finalUrl);
+        ledger.fetched(requestedNormalized,{httpStatus:response.statusCode,finalUrl:finalNormalized});
         const observedStatus: LinkStatus = {
           statusCode: response.statusCode,
           blocked: BLOCKED_STATUSES.has(response.statusCode),
@@ -197,22 +246,24 @@ try {
         // Preserve redirect aliases even when their destination was already audited.
         linkStatuses.set(requestedNormalized, observedStatus);
         linkStatuses.set(finalNormalized, observedStatus);
-        if (seenFinalUrls.has(finalNormalized)) return;
-        if (pageRecords.length >= maxPages) return;
         if (observedStatus.blocked) {
           skippedPages++;
+          sourceRefused=true;
+          ledger.terminal(requestedNormalized,'blocked','http_refused');
           return;
         }
+        if (seenFinalUrls.has(finalNormalized)) {ledger.terminal(requestedNormalized,'omitted','duplicate_redirect_target');return;}
+        if (pageRecords.length >= maxPages) {ledger.terminal(requestedNormalized,'omitted','page_limit');return;}
 
         const finalRobots = await getRobotsForUrl(response.finalUrl);
         if (!isAllowedByRobotsTxt(response.finalUrl, finalRobots)) {
           skippedPages++;
+          ledger.terminal(requestedNormalized,'blocked','redirect_robots_txt');
           log.info(`Skipped redirect target disallowed by robots.txt: ${response.finalUrl}`);
           return;
         }
-        if (seenFinalUrls.has(finalNormalized)) return;
-
-        if (pageRecords.length >= maxPages) return;
+        if (seenFinalUrls.has(finalNormalized)) {ledger.terminal(requestedNormalized,'omitted','duplicate_final_url');return;}
+        if (pageRecords.length >= maxPages) {ledger.terminal(requestedNormalized,'omitted','page_limit');return;}
         const contentType = headerValue(response.headers['content-type']) || 'application/octet-stream';
         const isHtml = isHtmlContentType(contentType);
         const $ = isHtml ? loadPageHtml(response.bodyBytes, contentType) : load('');
@@ -227,6 +278,13 @@ try {
         const h1Texts = isHtml ? $('h1').map((_, element) => $(element).text().trim()).get() : [];
         const totalImages = isHtml ? $('img').length : 0;
         const missingAltCount = isHtml ? countMissingAlt($) : 0;
+        const staticBody=$('body').clone();
+        staticBody.find('script,style,noscript,template,svg').remove();
+        const staticContentVerified=exactMode ? Boolean(response.statusCode===200&&isHtml&&staticBody.text().trim()) : undefined;
+        const htmlAudited=response.statusCode===200&&isHtml&&staticContentVerified!==false;
+        ledger.fetched(requestedNormalized,{httpStatus:response.statusCode,finalUrl:finalNormalized,htmlAudited,staticContentVerified,
+          canonicalMatchesPage: canonical.url ? normalizeForAudit(canonical.url)===finalNormalized : null,
+          h1Count:isHtml?h1Texts.length:undefined,tableCount:isHtml?$('table').length:undefined});
 
         const links: PageLinks = { internal: [], external: [], malformed: [], anchors: new Map() };
         const baseUrl = getDocumentBaseUrl($, response.finalUrl);
@@ -240,13 +298,14 @@ try {
             try {
               const absolute = new URL(rawHref, baseUrl).href;
               validateUrlSafety(absolute);
-              const normalized = normalizeUrl(absolute);
+              const normalized = normalizeForAudit(absolute);
               if (perPageSeen.has(normalized)) return;
               perPageSeen.add(normalized);
               links.anchors!.set(normalized, $(element).text().trim().replace(/\s+/g, ' ').slice(0, 160));
 
-              if (isSameScope(normalized, registrableDomain)) {
+              if (isSameOrigin(normalized, startOrigin)) {
                 links.internal.push(normalized);
+                ledger.discover(normalized);
               } else {
                 links.external.push(normalized);
                 if (checkExternalLinks && externalCandidates.size < maxExternalLinks) externalCandidates.add(normalized);
@@ -254,8 +313,8 @@ try {
             } catch (error) {
               const invalidUrl = error !== null && typeof error === 'object' && 'code' in error && error.code === 'ERR_INVALID_URL';
               links.malformed.push({
-                url: rawHref,
-                errorMessage: `Malformed or unsafe link target: ${(error as Error).message}`,
+                url: '[malformed or unsafe URL]',
+                errorMessage: 'Malformed or unsafe link target; URL withheld.',
                 isExternal: false,
                 findingType: invalidUrl ? 'invalid' : 'blocked',
                 ...(invalidUrl ? {} : { blockedReason: 'url_safety' }),
@@ -276,7 +335,7 @@ try {
           metaDescription,
           canonicalUrl: canonical.url,
           canonicalError: canonical.error,
-          auditScope: response.statusCode === 200 && isHtml ? 'html' : 'status_only',
+          auditScope: htmlAudited ? 'html' : 'status_only',
           indexability: {
             isIndexable: response.statusCode === 200 && !isNoindex && robotsTxtAllowed,
             robotsMeta,
@@ -326,7 +385,11 @@ try {
         };
 
         record.issues = evaluatePageRules(record, $);
+        if(exactMode&&response.statusCode===200&&isHtml&&staticContentVerified===false){
+          record.issues.push({ruleId:'STATIC_HTML_UNVERIFIED',severity:'info',category:'COVERAGE',message:'Meaningful content was not present in the static HTML; JavaScript-rendered content was not verified.',evidence:'HTML response lacks visible body text after excluding script/style/template content.',recommendation:'Obtain a rendered-page or authorized static snapshot before claiming content coverage.',fingerprint:createIssueFingerprint('STATIC_HTML_UNVERIFIED',record.url,'static')});
+        }
         pageRecords.push(record);
+        recordRequestedUrls.set(record,requestedNormalized);
         seenFinalUrls.add(finalNormalized);
         pageLinks.set(finalNormalized, links);
 
@@ -335,7 +398,7 @@ try {
             .filter((url) => !seenRequestedUrls.has(url) && !isCrawlTrap(url).isTrap)
             .slice(0, Math.max(0, maxPages - seenRequestedUrls.size));
           if (toEnqueue.length > 0) {
-            for (const url of toEnqueue) seenRequestedUrls.add(url);
+            for (const url of toEnqueue) {seenRequestedUrls.add(url);ledger.plan(url);}
             try {
               await crawler.addRequests(toEnqueue.map((url) => ({ url, uniqueKey: url, userData: { depth: depth + 1 } })));
             } catch (error) {
@@ -351,8 +414,11 @@ try {
       failedRequestHandler: async ({ request }, error) => {
         crawlHadFailures = true;
         failedPages++;
+        const key=normalizeForAudit(request.url);
+        const blocked=/ROBOTS_DISALLOWED|SCOPE_DISALLOWED/i.test(error.message);
+        ledger.terminal(key,blocked?'blocked':'failed',blocked?'policy_denied':'request_failed');
         if (error.message.includes('ROBOTS_DISALLOWED')) {
-          linkStatuses.set(normalizeUrl(request.url), { blocked: true, blockedReason: 'robots_txt' });
+          linkStatuses.set(normalizeForAudit(request.url), { blocked: true, blockedReason: 'robots_txt' });
         }
         log.warning(`Failed to audit '${request.url}': ${error.message}`);
       },
@@ -363,11 +429,13 @@ try {
     } })));
 
     if (pageRecords.length === 0) {
+      ledger.finishPending('failed','no_page_result');
+      await persistCoverage();
       throw new Error('Zero useful pages were audited. Check the URL, authorization, robots.txt policy, and run log.');
     }
-    await enrichCollectedPages(pageRecords, { includePerformance, maxPerformancePages, pageSpeedApiKey: rawInput.pageSpeedApiKey });
+    if(!sourceRefused) await enrichCollectedPages(pageRecords, { includePerformance:!exactMode&&includePerformance, maxPerformancePages, pageSpeedApiKey: rawInput.pageSpeedApiKey });
 
-    const allInternalLinks = selectAdditionalLinkTargets(
+    const allInternalLinks = exactMode || sourceRefused ? [] : selectAdditionalLinkTargets(
       [...pageLinks.values()].flatMap((links) => links.internal), linkStatuses, maxInternalLinks,
     );
     const allExternalLinks = checkExternalLinks ? [...externalCandidates].slice(0, maxExternalLinks) : [];
@@ -377,9 +445,11 @@ try {
     const scheduleByHost = createHostPacedScheduler();
     const linkCheckDeadline = Date.now() + Math.min(180_000, Math.max(10_000, pageRecords.length * 10_000));
     let linkCheckTimeLimitReached = false;
-    await mapWithConcurrency(linksToCheck, 4, async (url) => {
+    await mapWithConcurrency(linksToCheck, 1, async (url) => {
+      if(sourceRefused)return;
       if (Date.now() >= linkCheckDeadline) { linkCheckTimeLimitReached = true; return; }
-      const internal = isSameScope(url, registrableDomain);
+      const internal = isSameOrigin(url, startOrigin);
+      if(!internal)return;
       const result = await scheduleByHost(url, internal ? 1_000 : 250, async () => {
         if (Date.now() >= linkCheckDeadline) { linkCheckTimeLimitReached = true; return undefined; }
         return await secureCheckUrlStatus(url, 'HEAD', {
@@ -390,6 +460,7 @@ try {
         });
       });
       if (!result) return;
+      if(BLOCKED_STATUSES.has(result.statusCode))sourceRefused=true;
       linkStatuses.set(url, {
         statusCode: result.statusCode || undefined,
         errorMessage: result.errorMessage,
@@ -433,14 +504,17 @@ try {
     let spendingLimitReached = false;
     let failedPageWrites = 0;
     for (const record of pageRecords) {
+      const key=recordRequestedUrls.get(record)!;
+      if(spendingLimitReached){ledger.terminal(key,'budget-stopped','page_event_budget_exhausted');continue;}
       const result = await atomicPushAndChargePage(record);
-      if (result.success) storedRecords.push(record);
-      else if (!result.limitReached) failedPageWrites++;
-      if (result.limitReached) {
-        spendingLimitReached = true;
-        break;
-      }
+      if (result.success) {storedRecords.push(record);ledger.terminal(key,'saved',record.auditScope==='html'?'html_audit_saved':'status_only_saved',result.chargedCount);}
+      else if (!result.limitReached) {failedPageWrites++;ledger.terminal(key,'failed','dataset_write_unconfirmed');}
+      else ledger.terminal(key,'budget-stopped','page_event_budget_exhausted');
+      if (result.limitReached) spendingLimitReached = true;
     }
+    ledger.finishPending('failed','planned_url_unresolved');
+    await persistCoverage();
+    const receipt=ledger.snapshot();
     if (storedRecords.length === 0) throw new Error(spendingLimitReached
       ? 'No page audit records could be stored within the run budget.'
       : 'No page audit writes could be confirmed. Check the dataset, storage API, and run log.');
@@ -463,12 +537,13 @@ try {
     const storedBlockedTargets = new Set(storedRecords.flatMap((record) => record.brokenLinks
       .filter((link) => getLinkFindingType(link) === 'blocked').map((link) => link.url)));
     const unresolvedRedirectPages = storedRecords.filter((record) => record.statusCode >= 300 && record.statusCode < 400).length;
-    const budgetLimited = maxPages < requestedMaxPages
-      || (spendingLimitReached && storedRecords.length < pageRecords.length);
+    const budgetLimited = exactMode ? receipt.outcomes['budget-stopped']>0
+      : maxPages < requestedMaxPages || (spendingLimitReached && storedRecords.length < pageRecords.length);
     const completeCrawl = !crawlHadFailures && skippedPages === 0 && failedPageWrites === 0
-      && unresolvedRedirectPages === 0 && !budgetLimited && sitemapDiscoveryComplete
+      && unresolvedRedirectPages === 0 && !budgetLimited && (exactMode || sitemapDiscoveryComplete)
       && !linkCheckTimeLimitReached && unverifiedLinks === 0 && storedBlockedTargets.size === 0 && hasVerifiedTlsCoverage(storedRecords)
-      && maxPages === requestedMaxPages && storedRecords.length === pageRecords.length;
+      && (exactMode || maxPages === requestedMaxPages) && storedRecords.length === pageRecords.length
+      && receipt.outcomes.saved===receipt.plannedCount && receipt.status==='complete';
     const comparableBaseline = completeCrawl && isBaselineComparable(loadedBaseline, registrableDomain, coverageSignature)
       ? loadedBaseline
       : undefined;
@@ -476,11 +551,12 @@ try {
     const regression = baselineCompared
       ? compareWithBaseline(allIssuesWithUrls, comparableBaseline)
       : { newIssues: 0, resolvedIssues: 0, unchangedIssues: 0, materiallyChangedIssues: 0 };
-    const ciPassed = !allIssuesWithUrls.some(({ issue }) => {
+    const severityPassed = !allIssuesWithUrls.some(({ issue }) => {
       if (failOnSeverity === 'critical') return issue.severity === 'critical';
       if (failOnSeverity === 'error') return issue.severity === 'critical' || issue.severity === 'error';
       return false;
     });
+    const ciPassed = severityPassed && (!exactMode || completeCrawl);
     const storedPageLinks = storedRecords.map((record) => pageLinks.get(record.normalizedUrl))
       .filter((links): links is PageLinks => Boolean(links));
     const allDiscoveredLinks = new Set(storedPageLinks.flatMap((links) => [...links.internal, ...links.external]));
@@ -489,7 +565,8 @@ try {
       .filter((link) => ['broken', 'invalid'].includes(getLinkFindingType(link))).map((link) => link.url)));
     const uncheckedLinks = [...allDiscoveredLinks].filter((url) => !linkStatuses.has(url)).length;
     const incompleteReasons = [
-      !sitemapDiscoveryComplete ? 'Sitemap discovery is incomplete; missing membership is unverified.' : '',
+      exactMode ? 'Sitemap intentionally not fetched in exact-list mode.' : !sitemapDiscoveryComplete ? 'Sitemap discovery is incomplete; missing membership is unverified.' : '',
+      receipt.status !== 'complete' ? 'Planned URL coverage is incomplete; consult CRAWL_COVERAGE for terminal receipts.' : '',
       failedPageWrites > 0 ? `Could not confirm saving ${failedPageWrites} page record(s).` : '',
       unresolvedRedirectPages > 0 ? `${unresolvedRedirectPages} page redirect destination(s) could not be verified.` : '',
       unverifiedLinks > 0 || storedBlockedTargets.size > 0 ? 'Link availability is incomplete.' : '',
@@ -497,6 +574,7 @@ try {
     const baselineReason = !completeCrawl
       ? `${incompleteReasons.join(' ') || 'Partial crawl.'} ${compareWithPreviousRun ? 'Prior baseline preserved.' : 'Comparison disabled.'}`
       : !compareWithPreviousRun ? 'Comparison disabled.'
+      : baselineRead?.status==='unavailable' ? 'Existing baseline could not be verified; it was preserved without comparison or update.'
       : !loadedBaseline ? 'No previous baseline; this run is eligible to establish one.'
       : !baselineCompared ? 'Audited URLs, page check coverage, checked links, or audit settings changed; this run is eligible for a fresh baseline.' : 'Same audited URLs, page check coverage, checked links, and audit settings.';
 
@@ -523,12 +601,13 @@ try {
           uncheckedLinks, linkCheckTimeLimitReached, unverifiedTlsPages, unverifiedLinks,
           htmlPagesAudited: storedRecords.filter((record) => record.auditScope === 'html').length,
           externalLinksEnabled: checkExternalLinks, baselineReason,
+          plannedUrls:receipt.plannedCount,discoveredUrls:receipt.discoveredCount,fetchedUrls:receipt.fetchedCount,confirmedSavedUrls:receipt.savedCount,confirmedChargedEvents:receipt.confirmedChargedEvents,auditStatus:completeCrawl?'complete':'partial',sitemapDiscoverySkipped:exactMode,
           priorityUrlsRequested: priorityUrls.length,
           priorityUrlsAudited: priorityUrls.filter((url) => storedRecords.some((record) => record.normalizedUrl === url
-            || normalizeUrl(linkStatuses.get(url)?.finalUrl ?? '') === record.normalizedUrl)).length } },
+            || (linkStatuses.get(url)?.finalUrl !== undefined && normalizeForAudit(linkStatuses.get(url)!.finalUrl!) === record.normalizedUrl))).length } },
     );
 
-    const baselineEligible = compareWithPreviousRun && completeCrawl;
+    const baselineEligible = compareWithPreviousRun && completeCrawl && baselineRead?.status!=='unavailable';
     if (baselineEligible) {
       const baselineSaved = await saveBaseline(
         registrableDomain,
@@ -537,6 +616,7 @@ try {
         averageScore,
         rawInput.baselineKey,
         coverageSignature,
+        baselineRead,
       );
       summary.baselineSaved = baselineSaved;
       if (!baselineSaved) {
@@ -556,13 +636,17 @@ try {
     });
 
     if (!ciPassed) {
-      await Actor.fail(`Audit completed, but the '${failOnSeverity}' severity threshold was breached.`);
+      await Actor.fail(exactMode&&!completeCrawl?'Exact URL audit incomplete; terminal receipts and saved rows available.':`Audit completed, but the '${failOnSeverity}' severity threshold was breached.`);
     }
   } finally {
     secureAgents.httpAgent.destroy();
     secureAgents.httpsAgent.destroy();
   }
 } catch (error) {
+  if(coverageLedger&&!coverageStored){
+    coverageLedger.finishPending('failed','run_stopped_before_confirmation');
+    try {await persistCoverage();} catch {log.error('Unable to save terminal URL coverage receipts.');}
+  }
   const message = error instanceof Error ? error.message : String(error);
   log.error(`Actor failed: ${message}`);
   await Actor.fail(message);
@@ -643,7 +727,7 @@ function addDuplicateIssues(
 ): void {
   const groups = new Map<string, PageAuditRecord[]>();
   for (const record of records) {
-    if (!record.indexability.isIndexable || record.statusCode !== 200) continue;
+    if (!record.indexability.isIndexable || record.statusCode !== 200 || record.auditScope==='status_only') continue;
     const value = record[field]?.trim().toLowerCase();
     if (!value) continue;
     const group = groups.get(value) ?? [];

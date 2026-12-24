@@ -7,7 +7,7 @@
   "license": "Apache-2.0",
   "main": "dist/src/main.js",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=24.0.0"
   },
   "scripts": {
     "build": "tsc",
@@ -16,13 +16,15 @@
     "check:entrypoint": "node -e \"require('node:fs').accessSync('dist/src/main.js')\"",
     "validate:schemas": "npx --yes apify-cli@1.7.1 validate-schema",
     "test": "npm run build && node --test --experimental-test-coverage dist/tests/*.test.js",
-    "verify": "npm run check && npm test && npm run check:entrypoint && npm run validate:schemas"
+    "verify": "npm run check && npm test && npm run check:entrypoint && npm run validate:schemas",
+    "postinstall": "node scripts/verify-sdk-parser-compat.cjs",
+    "audit:prod": "npm audit --omit=dev --audit-level=high"
   },
   "dependencies": {
-    "@crawlee/basic": "^3.17.0",
-    "apify": "^3.4.4",
-    "cheerio": "^1.0.0",
-    "fast-xml-parser": "^5.10.1",
+    "@crawlee/basic": "3.18.2",
+    "apify": "3.7.2",
+    "cheerio": "1.2.0",
+    "fast-xml-parser": "5.12.2",
     "pdf-lib": "^1.17.1",
     "robots-parser": "^3.0.1",
     "tldts": "^6.1.7"
@@ -35,6 +37,14 @@
     "adm-zip": "^0.6.1",
     "basic-ftp": "6.2.5",
     "follow-redirects": "1.16.2",
-    "ip-address": "10.7.5"
+    "ip-address": "10.7.5",
+    "brace-expansion": "5.0.12",
+    "ws": "8.23.1",
+    "css-what": "8.1.0",
+    "domutils": "4.1.2",
+    "minimatch": "11.0.22",
+    "parse5": "8.1.1",
+    "semver": "7.8.6",
+    "axios": "1.23.0"
   }
 }

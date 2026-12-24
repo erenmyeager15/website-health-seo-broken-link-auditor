@@ -1,5 +1,6 @@
 import { load, loadBuffer, type CheerioAPI } from 'cheerio';
 import { MIMEType } from 'node:util';
+import { validateUrlSafety } from '../security/url-validator.js';
 import type { PageAuditRecord } from '../types.js';
 
 const VALUE_DIRECTIVES = new Set(['max-snippet', 'max-image-preview', 'max-video-preview', 'unavailable_after']);
@@ -40,7 +41,10 @@ export function getDocumentBaseUrl($: CheerioAPI, pageUrl: string): string {
   if (raw === undefined) return pageUrl;
   try {
     const base = new URL(raw, pageUrl);
-    return ['data:', 'javascript:'].includes(base.protocol) ? pageUrl : base.href;
+    if(['data:','javascript:'].includes(base.protocol))return pageUrl;
+    // Unsafe or opaque bases cannot establish relative targets. Use a neutral
+    // opaque base rather than exposing credentials or inventing a page URL.
+    try{return validateUrlSafety(base.href).url.href;}catch{return 'about:invalid';}
   } catch { return pageUrl; }
 }
 
@@ -48,8 +52,10 @@ export function readCanonicalLink($: CheerioAPI, pageUrl: string): { url: string
   const element = $('link[rel]').toArray().find((node) => hasRelToken($(node).attr('rel'), 'canonical'));
   const raw = element ? $(element).attr('href')?.trim() : undefined;
   if (!raw) return { url: null };
-  try { return { url: new URL(raw, getDocumentBaseUrl($, pageUrl)).href }; }
-  catch { return { url: null, error: `Canonical href could not be resolved: ${raw.slice(0, 500)}` }; }
+  try {
+    const absolute = new URL(raw,getDocumentBaseUrl($,pageUrl)).href;
+    return {url:validateUrlSafety(absolute).url.href};
+  } catch { return {url:null,error:'Canonical href could not be resolved safely.'}; }
 }
 
 function deniesIndexing(value: string): boolean {

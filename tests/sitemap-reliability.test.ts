@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import dns from 'node:dns/promises';
 import https from 'node:https';
 import { gzipSync, deflateSync, brotliCompressSync } from 'node:zlib';
-import { fetchRobotsTxt, isAllowedByRobotsTxt, fetchSitemapGraph } from '../src/crawler/robots-sitemap.js';
+import { fetchRobotsTxt, isAllowedByRobotsTxt, fetchSitemapGraph, robotsPolicyForResponse } from '../src/crawler/robots-sitemap.js';
 
 interface Document { body: Buffer | string; headers?: Record<string, string | string[] | undefined>; status?: number }
 function transport(context: TestContext, documents: Record<string, Document>): string[] {
@@ -162,4 +162,10 @@ test('Sitemap redirects and robots denials retain scope and never request prohib
   assert.deepEqual(requests, [root]);
   assert.equal((await fetchSitemapGraph(root, { isRequestAllowed: async () => false })).complete, false);
   assert.deepEqual(requests, [root]);
+});
+
+test('Unexpected robots policy or refusal fails closed',()=>{
+ for(const [status,body] of [[400,''],[401,''],[403,''],[429,''],[500,''],[200,'<html>Sign in</html>']] as const)
+  assert.equal(isAllowedByRobotsTxt('https://example.com/public',robotsPolicyForResponse(status,body,robots)),false);
+ for(const status of [404,410])assert.equal(isAllowedByRobotsTxt('https://example.com/public',robotsPolicyForResponse(status,'',robots)),true);
 });

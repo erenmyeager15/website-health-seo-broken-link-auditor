@@ -46,18 +46,33 @@ export function deriveBaselineKey(registrableDomain: string, customBaselineKey?:
 /**
  * Loads the existing baseline from the named Key-Value Store.
  */
-export async function loadBaseline(registrableDomain: string, customBaselineKey?: string): Promise<BaselineStore | undefined> {
+export type BaselineLoadResult =
+  | {status:'loaded';baseline:BaselineStore}
+  | {status:'absent'}
+  | {status:'unavailable'};
+function isValidBaseline(value:unknown,domain:string):value is BaselineStore {
+  if(!value||typeof value!=='object'||Array.isArray(value))return false;
+  const b=value as BaselineStore;
+  if(b.domain!==domain||typeof b.updatedAt!=='string'||!Number.isFinite(Date.parse(b.updatedAt))
+    ||!b.summary||!Number.isFinite(b.summary.pagesAudited)||b.summary.pagesAudited<1
+    ||!Number.isFinite(b.summary.score)||!b.issues||typeof b.issues!=='object'||Array.isArray(b.issues)
+    ||(b.coverageSignature!==undefined&&typeof b.coverageSignature!=='string'))return false;
+  return Object.entries(b.issues).every(([key,i])=>i&&typeof i==='object'
+    && i.fingerprint===key&&typeof i.url==='string'&&typeof i.ruleId==='string'
+    && ['critical','error','warning','info'].includes(i.severity)
+    && (i.evidenceHash===undefined||typeof i.evidenceHash==='string'));
+}
+export async function loadBaseline(registrableDomain: string, customBaselineKey?: string):Promise<BaselineLoadResult> {
   try {
-    const storeName = deriveBaselineKey(registrableDomain, customBaselineKey);
-    const store = await Actor.openKeyValueStore(storeName);
-    const baseline = await store.getValue<BaselineStore>('BASELINE_DATA');
-    if (baseline && baseline.domain === registrableDomain && baseline.issues && baseline.summary) {
-      return baseline;
-    }
-  } catch (error) {
-    log.debug(`No comparable baseline loaded: ${(error as Error).message}`);
+    const store=await Actor.openKeyValueStore(deriveBaselineKey(registrableDomain,customBaselineKey));
+    const value=await store.getValue<unknown>('BASELINE_DATA');
+    if(value===null||value===undefined)return {status:'absent'};
+    if(isValidBaseline(value,registrableDomain))return {status:'loaded',baseline:value};
+    log.warning('Baseline record is malformed or belongs to another scope; existing state will not be overwritten.');
+  }catch{
+    log.warning('Baseline read could not be confirmed; existing state will not be overwritten.');
   }
-  return undefined;
+  return {status:'unavailable'};
 }
 
 /**
@@ -72,6 +87,7 @@ export async function saveBaseline(
   score: number,
   customBaselineKey?: string,
   coverageSignature?: string,
+  expectedPrior?: BaselineLoadResult,
 ): Promise<boolean> {
   if (pagesAudited <= 0) {
     return false; // Preserve previous baseline when current run fails early or returns zero pages
@@ -81,6 +97,15 @@ export async function saveBaseline(
     const storeName = deriveBaselineKey(registrableDomain, customBaselineKey);
     const store = await Actor.openKeyValueStore(storeName);
 
+    if(expectedPrior){
+      if(expectedPrior.status==='unavailable')return false;
+      // Conservative second read immediately before write. The KV API has no
+      // compare-and-swap; separate runs sharing a baseline must be serialized.
+      const current=await store.getValue<unknown>('BASELINE_DATA');
+      const unchanged=expectedPrior.status==='absent'?current===null||current===undefined
+        :isValidBaseline(current,registrableDomain)&&JSON.stringify(current)===JSON.stringify(expectedPrior.baseline);
+      if(!unchanged){log.warning('Baseline changed since the initial read; preserving existing state.');return false;}
+    }
     const issuesMap: Record<string, BaselineIssue> = {};
     for (const { issue, url } of issuesWithUrls) {
       issuesMap[issue.fingerprint] = {

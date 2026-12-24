@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { URL } from 'node:url';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { createSecureAgents, resolveAndValidateHost } from '../security/dns-guard.js';
-import { isSameScope, validateUrlSafety } from '../security/url-validator.js';
+import { isSameOrigin, isSameScope, validateUrlSafety } from '../security/url-validator.js';
 import { withDeadline } from '../network/deadline.js';
 import { decodeResponseBody } from '../network/content-decoding.js';
 
@@ -37,6 +37,7 @@ export interface SitemapFetchResult {
   complete: boolean;
   failedSitemaps: number;
   limitReached: boolean;
+  refusalStatus?:number;
 }
 
 interface BoundedTextResponse {
@@ -49,10 +50,29 @@ interface BoundedTextResponse {
 export function robotsPolicyForResponse(statusCode: number | undefined, text: string, robotsUrl: string): RobotsTxtData {
   // Parse only a completed successful fetch. Missing files permit a crawl;
   // unresolved redirects and failed/restricted fetches do not establish permission.
-  const successful = statusCode !== undefined && statusCode >= 200 && statusCode < 300;
-  const absent = statusCode !== undefined && statusCode >= 400 && statusCode < 500
-    && ![401, 403, 429, 451].includes(statusCode);
-  return parseRobotsTxt(successful ? text : absent ? '' : 'User-agent: *\nDisallow: /', robotsUrl);
+  const validSuccess = statusCode === 200 || statusCode === 204;
+  const absent = statusCode === 404 || statusCode === 410;
+  // Empty/comment-only policies are valid; a login/challenge/HTML or malformed
+  // body on 200 is not proof that access is permitted.
+  const rules=text.split(/\r?\n/).map(line=>line.replace(/#.*$/,'').trim()).filter(Boolean);
+  let groupBegun=false;
+  let recognized=false;
+  let validRules=true;
+  for(const directive of rules){
+    const match=/^([a-z-]+)\s*:\s*(.*)$/i.exec(directive);
+    if(!match){validRules=false;break;}
+    const name=match[1].toLowerCase(),value=match[2].trim();
+    if(name==='user-agent'){
+      if(!/^(?:\*|[a-z0-9_-]+)$/i.test(value)){validRules=false;break;}
+      groupBegun=true;recognized=true;
+    }else if(name==='allow'||name==='disallow'){
+      if(!groupBegun){validRules=false;break;}
+    }else if(name==='sitemap'&&value){
+      recognized=true;
+    }
+  }
+  const policyOk=rules.length===0 || (validRules&&recognized&&!/<\/?(?:html|body|head|script|form)\b/i.test(text));
+  return parseRobotsTxt(validSuccess&&policyOk ? text : absent ? '' : 'User-agent: *\nDisallow: /', robotsUrl);
 }
 
 /**
@@ -86,13 +106,14 @@ export function isAllowedByRobotsTxt(urlStr: string, robotsData: RobotsTxtData):
 }
 
 /** Fetch robots.txt with connection-time DNS validation and a 1 MiB body cap. */
-export async function fetchRobotsTxt(startUrl: string): Promise<RobotsTxtData> {
+export async function fetchRobotsTxt(startUrl: string, exactPolicyOnly = false): Promise<RobotsTxtData> {
   const validated = validateUrlSafety(startUrl);
   const robotsUrl = `${validated.url.protocol}//${validated.url.host}/robots.txt`;
   const response = await fetchSecureBounded(
     robotsUrl,
     1 * 1024 * 1024,
     validated.registrableDomain,
+    async candidate => isSameOrigin(candidate,validated.url.origin) && (!exactPolicyOnly || new URL(candidate).href===robotsUrl),
   ).catch(() => null);
 
   return robotsPolicyForResponse(response?.statusCode, response?.text ?? '', robotsUrl);
@@ -124,6 +145,7 @@ export async function fetchSitemapGraph(
   let totalBytes = 0;
   let failedSitemaps = 0;
   let limitReached = false;
+  let refusalStatus:number|undefined;
 
   const parser = new XMLParser({
     ignoreAttributes: false,
@@ -143,6 +165,11 @@ export async function fetchSitemapGraph(
     const response = await fetchSecureBounded(current, remainingBytes, authorizedDomain, options.isRequestAllowed, true);
     if (!response) { failedSitemaps++; continue; }
     totalBytes += response.bytes;
+    if([401,403,407,429,451].includes(response.statusCode)){
+      failedSitemaps++;
+      refusalStatus=response.statusCode;
+      break;
+    }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       if (!(current === sitemapUrl && options.allowMissingRoot && [404, 410].includes(response.statusCode))) failedSitemaps++;
       continue;
@@ -189,7 +216,7 @@ export async function fetchSitemapGraph(
   }
 
   if (queue.length > 0) limitReached = true;
-  return { urls, complete: failedSitemaps === 0 && !limitReached, failedSitemaps, limitReached };
+  return { urls, complete: failedSitemaps === 0 && !limitReached, failedSitemaps, limitReached, ...(refusalStatus!==undefined?{refusalStatus}:{}) };
 }
 
 function getNested(value: unknown, path: string[]): unknown {
@@ -308,8 +335,9 @@ async function fetchSecureBoundedInternal(
         }
 
         if (statusCode < 200 || statusCode >= 300) {
-          response.destroy();
           finish({ text: '', finalUrl: urlStr, bytes: 0, statusCode });
+          response.once('error',()=>{});
+          response.destroy();
           return;
         }
 

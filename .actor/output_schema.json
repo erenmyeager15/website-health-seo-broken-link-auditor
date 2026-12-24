@@ -16,6 +16,12 @@
       "description": "Machine-readable audit totals, regression counts, score, and report links.",
       "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/OUTPUT"
     },
+    "crawlCoverage": {
+      "type": "string",
+      "title": "Terminal URL coverage receipts",
+      "description": "One terminal receipt per planned URL, including fetched, saved, blocked, skipped, failed, omitted and budget-stopped evidence and confirmed charges.",
+      "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/CRAWL_COVERAGE"
+    },
     "htmlReport": {
       "type": "string",
       "title": "HTML report",

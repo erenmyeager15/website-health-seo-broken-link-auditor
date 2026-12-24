@@ -85,7 +85,7 @@ describe('Agency workflows and reliable comparisons', () => {
     assert.deepEqual(await atomicPushAndChargePage(page(input.startUrl)), { success: false, limitReached: true });
     assert.equal(pushes, 0);
     remaining = 1;
-    assert.deepEqual(await atomicPushAndChargePage(page(input.startUrl)), { success: true, limitReached: true });
+    assert.deepEqual(await atomicPushAndChargePage(page(input.startUrl)), { success: true, limitReached: true, chargedCount: 1 });
     assert.deepEqual(await atomicPushAndChargePage(page('https://example.com/next')), { success: false, limitReached: true });
     assert.equal(pushes, 1);
   });

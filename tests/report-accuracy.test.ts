@@ -37,7 +37,7 @@ test('Definite HTTP errors, malformed targets and restrictions keep distinct cla
     internal.brokenLinks[0].isExternal = true;
     assert.equal(evaluateLinkRules(internal)[0].severity, 'warning');
   }
-  for (const statusCode of [401, 403, 429, 451]) {
+  for (const statusCode of [401, 403, 407, 429, 451]) {
     assert.equal(getLinkFindingType({ url: 'https://example.com/', isExternal: false, statusCode }), 'blocked');
   }
   const invalid = page({ brokenLinks: [{ url: 'http://[broken', isExternal: false, findingType: 'invalid' }] });
@@ -56,6 +56,12 @@ test('Document bases and canonical rel tokens resolve correctly without losing p
   }
   const opaque = readCanonicalLink(load('<base href="mailto:test@example.com"><link rel="canonical" href="product">'), 'https://example.com/');
   assert.ok(opaque.error);
+  const unsafe=load('<base href="https://u:fixture-secret@example.com/"><link rel="canonical" href="product">');
+  assert.equal(getDocumentBaseUrl(unsafe,'https://example.com/page'),'about:invalid');
+  const invalidRelative=readCanonicalLink(unsafe,'https://example.com/page');
+  assert.equal(invalidRelative.url,null);assert.ok(invalidRelative.error);
+  assert.equal(JSON.stringify(invalidRelative).includes('fixture-secret'),false);
+
 });
 
 test('Standard metadata names are case-insensitive and canonical domains remain tenant-aware', () => {

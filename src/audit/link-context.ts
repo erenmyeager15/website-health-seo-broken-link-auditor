@@ -1,6 +1,6 @@
 import type { BrokenLinkItem } from '../types.js';
 
-export const BLOCKED_LINK_STATUSES = new Set([401, 403, 429, 451]);
+export const BLOCKED_LINK_STATUSES = new Set([401, 403, 407, 429, 451]);
 
 /** A failed inspection does not establish a broken URL. Only HTTP error evidence does. */
 export function getLinkFindingType(link: BrokenLinkItem): NonNullable<BrokenLinkItem['findingType']> {

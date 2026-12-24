@@ -1,13 +1,9 @@
-FROM apify/actor-node:20
+FROM apify/actor-node:24
 
 WORKDIR /usr/src/app
-
 COPY --chown=myuser package*.json ./
-RUN npm --quiet set progress=false \
-    && npm ci --include=dev --omit=optional
-
+COPY --chown=myuser scripts/verify-sdk-parser-compat.cjs ./scripts/
+RUN npm ci --include=dev
 COPY --chown=myuser . ./
-RUN npm run build \
-    && npm prune --omit=dev
-
+RUN npm run build && npm ci --omit=dev && node scripts/verify-sdk-parser-compat.cjs --check && npm run audit:prod
 CMD ["npm", "start"]

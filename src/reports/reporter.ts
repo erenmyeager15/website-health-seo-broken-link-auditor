@@ -194,11 +194,12 @@ export function generateHtmlReportString(
       <p><strong>Regression:</strong> ${summary.baselineCompared
         ? `${summary.newIssues} new, ${summary.resolvedIssues} resolved, ${summary.unchangedIssues} unchanged, ${summary.materiallyChangedIssues} materially changed.`
         : 'No like-for-like prior baseline was available.'}</p>
-      ${summary.coverage ? `<p class="coverage"><strong>Audit coverage:</strong> ${summary.coverage.crawlMode === 'url_list' ? 'Selected pages' : 'Website crawl'}, ${summary.pagesAudited}/${summary.coverage.pageLimit} page limit,
+      ${summary.coverage ? `<p class="coverage"><strong>Audit coverage:</strong> ${summary.coverage.crawlMode === 'exact_url_list' ? 'Exact URL list' : summary.coverage.crawlMode === 'url_list' ? 'Selected pages' : 'Website crawl'}, ${summary.pagesAudited}/${summary.coverage.pageLimit} page limit,
         ${summary.coverage.sitemapUrlsDiscovered} sitemap URLs discovered, ${summary.coverage.skippedPages} skipped pages,
         ${summary.coverage.failedPages} failed pages, ${summary.coverage.uncheckedLinks} link targets not checked,
         ${summary.coverage.unverifiedLinks ?? 0} unverified link targets, ${summary.coverage.htmlPagesAudited ?? summary.pagesAudited} pages with HTML checks,
         ${summary.coverage.priorityUrlsAudited}/${summary.coverage.priorityUrlsRequested} selected priority URLs audited.
+        Status: ${summary.coverage.auditStatus ?? 'not recorded'}; planned ${summary.coverage.plannedUrls ?? 'unknown'}, discovered ${summary.coverage.discoveredUrls ?? 'unknown'}, fetched ${summary.coverage.fetchedUrls ?? 'unknown'}, confirmed saved ${summary.coverage.confirmedSavedUrls ?? 'unknown'}, confirmed page events ${summary.coverage.confirmedChargedEvents ?? 'unknown'}.<br>
         External checks ${summary.coverage.externalLinksEnabled ? 'enabled' : 'disabled'}. Budget ${summary.coverage.budgetLimited ? 'limited this crawl' : 'did not limit this crawl'}.
         Additional link-check time limit ${summary.coverage.linkCheckTimeLimitReached ? 'reached' : 'not reached'}.<br>
         ${escapeHtml(summary.coverage.baselineReason)} This report describes the audited scope; unchecked, blocked, and unverified URLs are not verified healthy.</p>` : ''}
@@ -249,7 +250,7 @@ export async function generatePdfReportBuffer(
   state.y -= 8;
   drawWrappedPdfText(state, summary.agentSummary, 10, regular);
   if (summary.coverage) {
-    drawWrappedPdfText(state, `Coverage: ${summary.coverage.skippedPages} skipped pages, ${summary.coverage.failedPages} failed pages, ${summary.coverage.uncheckedLinks} link targets not checked, ${summary.coverage.unverifiedLinks ?? 0} unverified link targets. HTML checks: ${summary.coverage.htmlPagesAudited ?? summary.pagesAudited} page(s). ${summary.coverage.baselineReason}`, 9, regular);
+    drawWrappedPdfText(state, `Coverage: ${summary.coverage.skippedPages} skipped pages, ${summary.coverage.failedPages} failed pages, ${summary.coverage.uncheckedLinks} link targets not checked, ${summary.coverage.unverifiedLinks ?? 0} unverified link targets. HTML checks: ${summary.coverage.htmlPagesAudited ?? summary.pagesAudited} page(s). Status: ${summary.coverage.auditStatus ?? 'not recorded'}; planned ${summary.coverage.plannedUrls ?? 'unknown'}, discovered ${summary.coverage.discoveredUrls ?? 'unknown'}, fetched ${summary.coverage.fetchedUrls ?? 'unknown'}, confirmed saved ${summary.coverage.confirmedSavedUrls ?? 'unknown'}, confirmed page events ${summary.coverage.confirmedChargedEvents ?? 'unknown'}. ${summary.coverage.baselineReason}`, 9, regular);
   }
   state.y -= 12;
   drawPdfLine(state, 'Recommended fix queue', 14, bold);

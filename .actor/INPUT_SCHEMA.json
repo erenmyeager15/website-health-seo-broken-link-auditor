@@ -48,14 +48,14 @@
     "checkExternalLinks": {
       "title": "Check External Links",
       "type": "boolean",
-      "description": "Check status of external links (checked via HEAD/GET once, never recursively crawled).",
+      "description": "Compatibility option: external-origin targets are disclosed but not requested; authorization for the starting site does not authorize other origins.",
       "default": false,
       "prefill": false
     },
     "maxExternalLinks": {
       "title": "Maximum External Links to Check",
       "type": "integer",
-      "description": "Maximum total unique external links to check across the entire audit (default 250, max 2000).",
+      "description": "Legacy limit retained for compatibility. External-origin links are not requested.",
       "minimum": 0,
       "maximum": 2000,
       "default": 250,
@@ -73,16 +73,16 @@
       "sectionCaption": "Agency workflow and priority pages",
       "title": "Audit mode",
       "type": "string",
-      "description": "Website mode follows internal links. URL list mode audits only startUrl and priorityUrls; bounded link status checks can still run.",
-      "enum": ["website", "url_list"],
-      "enumTitles": ["Website crawl", "Selected pages only"],
+      "description": "Website mode crawls the authorized origin. Selected pages mode audits only startUrl and priorityUrls but can check additional same-origin links. Exact URL list mode fetches only those URLs (plus same-origin robots policy), never follows redirects or fetches sitemaps, additional links or PageSpeed data.",
+      "enum": ["website", "url_list", "exact_url_list"],
+      "enumTitles": ["Website crawl", "Selected pages with link checks", "Exact URL list (strict coverage)"],
       "default": "website",
       "prefill": "website"
     },
     "priorityUrls": {
       "title": "Priority client landing pages",
       "type": "array",
-      "description": "Up to 50 absolute URLs in the authorized starting domain. These pages are queued ahead of discovered links and influence fix ordering. The maximum-pages budget still applies.",
+      "description": "Up to 50 absolute URLs sharing the starting URL's authorized origin (same scheme, host and port). These pages are queued ahead of discovered links and influence fix ordering. The maximum-pages budget still applies.",
       "editor": "stringList",
       "items": { "type": "string" },
       "maxItems": 50
@@ -117,7 +117,7 @@
     "includePerformance": {
       "title": "Include PageSpeed Performance",
       "type": "boolean",
-      "description": "Whether to fetch PageSpeed Insights data for top pages (disabled by default).",
+      "description": "Whether to fetch PageSpeed Insights data for top pages (disabled by default; ignored in exact URL list mode).",
       "default": false,
       "prefill": false
     },

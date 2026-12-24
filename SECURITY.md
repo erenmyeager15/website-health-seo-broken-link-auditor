@@ -11,7 +11,7 @@ To prevent the Actor from being abused as a proxy to probe internal networks, cl
 ### Protocol & Port Restrictions
 - **Allowed Protocols**: Only `http:` and `https:` are allowed. Any scheme such as `file:`, `ftp:`, `gopher:`, `data:`, or `javascript:` is rejected immediately upon parsing.
 - **Allowed Ports**: Only standard web ports `80` (HTTP) and `443` (HTTPS) are permitted. Any URL containing a custom port (e.g., `:8080`, `:22`, `:3306`, `:9200`) is blocked.
-- **Credential Rejection**: URLs containing embedded authentication credentials (`http://admin:secret@domain.com`) are strictly prohibited and raise a security violation error.
+- **Credential Rejection**: URLs containing embedded authentication credentials or known authentication query fields are forbidden. Rejected credential-bearing targets are redacted in diagnostics.
 
 ### Comprehensive IP & Host Representation Filtering
 The validator parses, URL-decodes, and normalizes all hostname representations before checking them against restricted IP ranges:
@@ -47,14 +47,14 @@ To completely defeat DNS rebinding:
 
 ## 3. Scope Boundaries & Robots.txt Enforcement
 
-- **Registrable Domain Isolation**: Crawling is strictly confined to the exact registrable domain of the starting URL (`tldts`). Subdomains of the same registrable domain are permitted, but links to external or out-of-scope domains are never crawled recursively.
-- **Un-bypassable `robots.txt`**: The crawler automatically fetches and parses `robots.txt` (`Disallow`/`Allow` directives for `WebsiteHealthSEOBrokenLinkAuditor` and `*`). Users have no configuration option to bypass or disable `robots.txt` compliance.
+- **Authorized Origin Isolation**: Page, sitemap, redirect and link-status requests stay on the starting URL's exact origin. Subdomains and other origins are not requested. Exact URL-list mode additionally confines page requests to explicitly selected URLs; robots policy is the only HTTP request outside the page list. There are no sitemap, link-status, PageSpeed or redirect follow-up requests in that mode.
+- **Fail-closed `robots.txt` policy**: The crawler automatically fetches and parses `robots.txt` (`Disallow`/`Allow` directives for `WebsiteHealthSEOBrokenLinkAuditor` and `*`). Users have no configuration option to disable robots enforcement. Unverified, malformed or refused retrieval denies requests; a genuine 404 or 410 is treated as absent.
 - **Safe Sitemap Parsing**: XML sitemaps are parsed with entity processing disabled. Production runs cap the graph at 10 sitemap files, 10 MiB total XML, and at most `maxPages * 20` URLs (up to 5,000).
-- **Bounded Page Bodies**: Page responses are capped at 5 MiB in both compressed and decompressed form. Redirects are manually followed for at most five in-scope hops.
+- **Bounded Page Bodies**: Page responses are capped at 5 MiB in both compressed and decompressed form. Website and selected-page modes follow up to five same-origin redirect hops; exact-list mode records redirects without following.
 
 ---
 
 ## 4. Behavioral Security & Blocked HTTP Statuses
 
 - **No Exploitation or Probing**: Only safe HTTP `GET` and `HEAD` methods are utilized. The Actor never logs in, submits web forms, bypasses CAPTCHAs, probes administrative/internal paths (`/admin`, `/.env`, `/config.yml`), or scans ports.
-- **Accurate Status Classification**: HTTP responses `401 Unauthorized`, `403 Forbidden`, `429 Too Many Requests`, and `451 Unavailable For Legal Reasons` are classified as **Blocked/Unavailable (`blockedLinks`)** rather than automatically marked as broken links. This ensures honest reporting when security gateways (Cloudflare, Akamai) or rate limits intercept automated requests.
+- **Accurate Status Classification**: HTTP responses `401 Unauthorized`, `403 Forbidden`, `407 Proxy Authentication Required`, `429 Too Many Requests`, and `451 Unavailable For Legal Reasons` are classified as **Blocked/Unavailable (`blockedLinks`)** rather than automatically marked as broken links. No block-evasion retries or new page probes are initiated after a refused response. Prior valid evidence can be saved, but incomplete runs cannot advance the comparison baseline.

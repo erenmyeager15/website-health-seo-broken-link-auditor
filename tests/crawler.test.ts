@@ -18,7 +18,7 @@ describe('Crawler Limits, Robots.txt & URL Deduplication', () => {
 
   test('Unavailable robots policies deny crawling; absent files allow it', () => {
     const url = 'https://example.com/page';
-    for (const status of [undefined, 0, 100, 302, 307, 401, 403, 429, 451, 500, 503]) {
+    for (const status of [undefined, 0, 100, 302, 307, 401, 403, 407, 429, 451, 500, 503]) {
       assert.equal(isAllowedByRobotsTxt(url, robotsPolicyForResponse(status, '', 'https://example.com/robots.txt')), false);
     }
     assert.equal(isAllowedByRobotsTxt(url, robotsPolicyForResponse(404, '', 'https://example.com/robots.txt')), true);

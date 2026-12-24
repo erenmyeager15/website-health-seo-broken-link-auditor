@@ -48,8 +48,8 @@ export function getPageAuditAllowance(requestedPages: number): number {
  */
 export async function atomicPushAndChargePage(
   record: PageAuditRecord,
-): Promise<{ success: boolean; limitReached: boolean }> {
-  const isBlocked = [0, 401, 403, 429, 451].includes(record.statusCode);
+): Promise<{ success: boolean; limitReached: boolean; chargedCount?:number }> {
+  const isBlocked = [0, 401, 403, 407, 429, 451].includes(record.statusCode);
 
   try {
     if (isBlocked) {
@@ -68,7 +68,7 @@ export async function atomicPushAndChargePage(
     if (!success && limitReached) {
       log.warning(`Maximum cost reached before '${record.url}' could be stored and charged.`);
     }
-    return { success, limitReached };
+    return { success, limitReached, chargedCount: result.chargedCount };
   } catch (error) {
     const message = (error as Error).message || String(error);
     const limitReached = /\bmaximum (?:total )?(?:cost|charge)\b|\bmaxTotalCharge(?:Usd)?\b|\b(?:event )?charge limit\b/i.test(message);

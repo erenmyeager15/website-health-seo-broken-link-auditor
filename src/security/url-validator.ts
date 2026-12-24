@@ -64,7 +64,7 @@ export function isExampleComDemo(urlStr: string): boolean {
 export function validateAuthorization(startUrl: string, confirmAuthorizedUse: boolean): void {
   if (!confirmAuthorizedUse && !isExampleComDemo(startUrl)) {
     throw new Error(
-      `Unauthorized: confirmAuthorizedUse=true is required for auditing '${startUrl}'. ` +
+      `Unauthorized: confirmAuthorizedUse=true is required for auditing this target. ` +
       `Checking the box confirms existing authorization to scan the target website; it does not grant permission. ` +
       `Only the built-in demo domain example.com may be audited without checking this option.`
     );
@@ -236,22 +236,27 @@ export function validateUrlSafety(urlStr: string): { url: URL; hostname: string;
   try {
     u = new URL(urlStr);
   } catch {
-    throw new Error(`Malformed URL: '${urlStr}' cannot be parsed.`);
+    throw new Error('Malformed URL cannot be parsed.');
   }
 
   // Protocol check
   if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-    throw new Error(`Prohibited protocol '${u.protocol}' in URL '${urlStr}'. Only HTTP and HTTPS are permitted.`);
+    throw new Error('Prohibited protocol; only HTTP and HTTPS are permitted.');
   }
 
   // Credential check
   if (u.username || u.password) {
-    throw new Error(`Security violation: URL credentials are strictly prohibited ('${urlStr}').`);
+    throw new Error('Security violation: URL credentials are strictly prohibited.');
+  }
+
+  // Do not forward or retain credential-bearing query strings.
+  if ([...u.searchParams.keys()].some(key => /(?:^|[_-])(?:token|authorization|password|passwd|secret|signature|credential|jwt)(?:$|[_-])|^(?:accessToken|api[_-]?key|auth|session[_-]?id|session|sig)$/i.test(key))) {
+    throw new Error('Security violation: credential-like URL query parameters are prohibited.');
   }
 
   // Port check
   if (u.port && u.port !== '80' && u.port !== '443') {
-    throw new Error(`Security violation: Custom port '${u.port}' in URL '${urlStr}' is prohibited. Only ports 80 and 443 are permitted.`);
+    throw new Error(`Security violation: Custom port '${u.port}' prohibited; only ports 80 and 443 are permitted.`);
   }
 
   const hostname = parseAndNormalizeHostname(u.hostname);
@@ -289,3 +294,6 @@ export function isSameScope(targetUrl: string, startRegistrableDomain: string): 
     return false;
   }
 }
+
+/** Exact authorized origin; registrable domain is not a substitute for origin. */
+export function isSameOrigin(target:string,origin:string):boolean { try { return validateUrlSafety(target).url.origin===origin; } catch { return false; } }

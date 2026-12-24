@@ -1,5 +1,7 @@
 # Review Handoff & Architecture Verification (`REVIEW-HANDOFF.md`)
 
+**Historical review:** scope, pricing and dependency descriptions in this report predate strict exact URL-list mode. See SECURITY.md and README.md for current controls and CRAWL_COVERAGE receipts.
+
 This document provides a comprehensive architectural and verification summary for the newly developed **Website SEO, Health & Broken Link Auditor** Apify Actor, adhering to all strict local development boundaries.
 
 ---

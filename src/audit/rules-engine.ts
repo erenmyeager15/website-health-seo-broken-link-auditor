@@ -112,7 +112,7 @@ export function evaluatePageRules(record: PageAuditRecord, $: any): AuditIssue[]
       url, `unresolved-status-${record.statusCode}`);
   }
   if (record.statusCode >= 400) {
-    if (record.statusCode === 401 || record.statusCode === 403 || record.statusCode === 429 || record.statusCode === 451) {
+    if (record.statusCode === 401 || record.statusCode === 403 || record.statusCode === 407 || record.statusCode === 429 || record.statusCode === 451) {
       addIssue(
         issues,
         'BLOCKED_PAGE_INFO',
@@ -180,7 +180,7 @@ export function evaluatePageRules(record: PageAuditRecord, $: any): AuditIssue[]
   // Link checks run after the crawl; evaluateLinkRules() is appended then.
 
   // Only run HTML content checks if 200 OK and HTML content
-  if (record.statusCode !== 200 || !isHtmlContentType(record.contentType)) {
+  if (record.statusCode !== 200 || !isHtmlContentType(record.contentType) || record.auditScope === 'status_only') {
     return issues;
   }
 

@@ -7,13 +7,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AuditSummary, BaselineStore, PageAuditRecord } from '../src/types.js';
+import type { CrawlCoverageReceipt } from '../src/crawler/coverage-ledger.js';
 
-interface FixtureResult { rows: PageAuditRecord[]; summary?: AuditSummary; baseline?: BaselineStore; failures: string[]; requests: string[]; html?: string }
+interface FixtureResult { rows: PageAuditRecord[]; summary?: AuditSummary; baseline?: BaselineStore; failures: string[]; requests: string[]; html?: string; coverageReceipt?:CrawlCoverageReceipt; pushAttempts?:number;baselineWrites?:number }
 async function runFixture(scenario: string, baseline?: BaselineStore): Promise<FixtureResult> {
   const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(new URL('./fixtures/actor-harness.js', import.meta.url))], {
     env: { ...process.env, APIFY_IS_AT_HOME: '0', SEO_DEBUG_SCENARIO: scenario,
       SEO_DEBUG_STORAGE_DIR: join(tmpdir(), `seo-debug-${randomUUID()}`), SEO_DEBUG_BASELINE: baseline ? JSON.stringify(baseline) : '' },
-    timeout: 30_000, maxBuffer: 2 * 1024 * 1024,
+    timeout: scenario.startsWith('strict-twenty')?75_000:30_000, maxBuffer: 2 * 1024 * 1024,
   });
   const result = stdout.split('\n').find((line) => line.startsWith('SEO_DEBUG_RESULT='));
   assert.ok(result, 'The isolated Actor fixture must produce a result.');
@@ -127,7 +128,7 @@ test('A hosted client cannot authorize another tenant through the same private s
   const result = await runFixture('cross-tenant');
   assert.equal(result.rows.length, 0);
   assert.equal(result.requests.length, 0);
-  assert.match(result.failures[0], /authorized startUrl domain/);
+  assert.match(result.failures[0], /authorized startUrl origin/);
 });
 
 test('Changing HTML applicability prevents old content findings from being reported resolved', async () => {
@@ -286,4 +287,97 @@ test('Incomplete sitemap graphs cannot claim missing membership or replace the p
     assert.match(result.summary?.coverage?.baselineReason ?? '', /Sitemap discovery is incomplete/);
     assert.match(result.html ?? '', /Sitemap discovery is incomplete/);
   }
+});
+
+
+test('Strict 20-URL plan never follows sitemap extras, links, redirects, or hidden performance calls; terminal receipts match billed evidence',async()=>{
+ const prior:BaselineStore={domain:'example.com',updatedAt:'2026-01-01T00:00:00.000Z',coverageSignature:'prior',summary:{pagesAudited:20,score:99},issues:{}};
+ const r=await runFixture('strict-twenty',prior);
+ const c=r.coverageReceipt;assert.ok(c);assert.equal(c.plannedCount,20);assert.equal(c.urls.length,20);
+ assert.equal(new Set(c.urls.map(x=>x.plannedUrl)).size,20);
+ assert.equal(c.status,'partial');assert.equal(c.fetchedCount,19);assert.equal(c.savedCount,18);assert.equal(c.confirmedChargedEvents,18);assert.equal(r.rows.length,18);assert.equal(r.pushAttempts,18);
+ assert.equal(c.outcomes.blocked,2);assert.equal(c.urls.find(x=>x.plannedUrl.endsWith('/audit-05'))?.reason,'robots_txt');
+ assert.ok(r.requests.every(u=>u==='https://example.com/robots.txt'||c.urls.some(x=>x.plannedUrl===u)));
+ assert.equal(r.requests.some(u=>/sitemap|extra-|unplanned|off-list|outside-script|foreign|secret|googleapis/i.test(u)),false);
+ assert.ok(r.requests.includes('https://example.com/audit-00?utm_source=fixture&b=2&a=1'));
+ const canonical=c.urls.find(x=>x.plannedUrl.endsWith('/audit-01'));assert.equal(canonical?.canonicalMatchesPage,false);
+ const missing=c.urls.find(x=>x.plannedUrl.endsWith('/audit-02'));assert.equal(missing?.h1Count,0);assert.equal(missing?.tableCount,0);
+ assert.ok(r.rows.find(x=>x.url.endsWith('/audit-02'))?.issues.some(i=>i.ruleId==='H1_MISSING'));
+ const js=c.urls.find(x=>x.plannedUrl.endsWith('/audit-03'));assert.equal(js?.staticContentVerified,false);assert.equal(js?.htmlAudited,false);
+ const jsRow=r.rows.find(x=>x.url.endsWith('/audit-03'));assert.ok(jsRow?.issues.some(i=>i.ruleId==='STATIC_HTML_UNVERIFIED'));assert.ok(!jsRow?.issues.some(i=>i.ruleId==='H1_MISSING'||i.ruleId==='TITLE_MISSING'));
+ assert.equal(c.urls.find(x=>x.plannedUrl.endsWith('/audit-04'))?.httpStatus,404);
+ assert.equal(c.urls.find(x=>x.plannedUrl.endsWith('/audit-06'))?.httpStatus,302);
+ assert.ok(r.failures.some(message=>/Exact URL audit incomplete/.test(message)));
+ assert.equal(r.summary?.coverage?.auditStatus,'partial');assert.equal(r.summary?.baselineSaved,false);assert.deepEqual(r.baseline,prior);
+ assert.equal(JSON.stringify(r.rows).includes('u:secret'),false);
+});
+test('Strict list budget stops unrequested remainder and preserves prior baseline',async()=>{
+ const prior:BaselineStore={domain:'example.com',updatedAt:'2026-01-01T00:00:00.000Z',coverageSignature:'prior',summary:{pagesAudited:20,score:99},issues:{}};
+ const r=await runFixture('strict-twenty-budget',prior);const c=r.coverageReceipt;assert.ok(c);
+ assert.equal(c.plannedCount,20);assert.equal(c.fetchedCount,3);assert.equal(c.savedCount,3);assert.equal(c.confirmedChargedEvents,3);assert.equal(c.outcomes['budget-stopped'],17);assert.equal(r.rows.length,3);assert.equal(r.pushAttempts,3);
+ assert.equal(r.requests.length,4);assert.ok(r.requests.every(u=>u.endsWith('/robots.txt')||c.urls.slice(0,3).some(x=>x.plannedUrl===u)));
+ assert.equal(r.summary?.coverage?.auditStatus,'partial');assert.equal(r.summary?.baselineSaved,false);assert.deepEqual(r.baseline,prior);
+});
+
+test('Strict one-page coverage succeeds when actual plan fits allowance even if requested cap is larger',async()=>{
+ const r=await runFixture('strict-one-complete');
+ assert.deepEqual(r.failures,[]);
+ assert.equal(r.coverageReceipt?.plannedCount,1);
+ assert.equal(r.coverageReceipt?.savedCount,1);
+ assert.equal(r.coverageReceipt?.status,'complete');
+ assert.equal(r.summary?.coverage?.auditStatus,'complete');
+ assert.equal(r.summary?.coverage?.budgetLimited,false);
+ assert.equal(r.summary?.baselineSaved,true);
+ assert.equal(r.requests.length,2);
+ assert.match(r.html??'',/Exact URL list/);
+});
+test('Strict zero allowance records all planned URLs and performs no HTTP or charge',async()=>{
+ const r=await runFixture('strict-zero-allowance');
+ assert.equal(r.coverageReceipt?.outcomes['budget-stopped'],1);
+ assert.equal(r.coverageReceipt?.fetchedCount,0);
+ assert.equal(r.requests.length,0);
+ assert.equal(r.pushAttempts,0);
+ assert.ok(r.failures.length);
+});
+test('Strict source refusal stops the remaining selected URLs without retries or charge',async()=>{
+ for(const scenario of ['strict-refused','strict-refused-oversize','strict-refused-invalid-body','strict-refused-407']){
+  const r=await runFixture(scenario);
+  assert.equal(r.coverageReceipt?.plannedCount,3,scenario);
+  assert.equal(r.coverageReceipt?.outcomes.blocked,3,scenario);
+  assert.equal(r.coverageReceipt?.fetchedCount,1,scenario);
+  assert.equal(r.coverageReceipt?.urls[0].httpStatus,scenario==='strict-refused-407'?407:403,scenario);
+  assert.equal(r.requests.length,2,scenario);
+  assert.equal(r.pushAttempts,0,scenario);
+  assert.ok(r.failures.length,scenario);
+ }
+});
+
+test('Malformed robots directives without a valid group deny all planned pages before requests',async()=>{
+ for(const scenario of ['robots-invalid-agent','robots-invalid-group']){
+  const r=await runFixture(scenario);
+  assert.equal(r.coverageReceipt?.outcomes.blocked,3);
+  assert.equal(r.requests.length,1);
+  assert.equal(r.pushAttempts,0);
+  assert.ok(r.failures.length);
+ }
+});
+test('Unknown or changed prior baseline cannot be overwritten after a complete useful audit',async()=>{
+ const prior:BaselineStore={domain:'example.com',updatedAt:'2026-01-01T00:00:00.000Z',coverageSignature:'prior',summary:{pagesAudited:3,score:99},issues:{}};
+ for(const scenario of ['baseline-read-failed','baseline-malformed','baseline-changed']){
+  const r=await runFixture(scenario,prior);
+  assert.equal(r.rows.length,3,scenario);
+  assert.equal(r.summary?.coverage?.auditStatus,'complete',scenario);
+  assert.equal(r.summary?.baselineSaved,false,scenario);
+  assert.deepEqual(r.baseline,prior,scenario);
+  assert.equal(r.baselineWrites,0,scenario);
+ }
+});
+
+test('Refused sitemap headers stop the origin before page or alternate sitemap probes',async()=>{
+ const r=await runFixture('sitemap-refused');
+ assert.deepEqual(r.requests,['https://example.com/robots.txt','https://example.com/sitemap.xml']);
+ assert.equal(r.coverageReceipt?.outcomes.blocked,3);
+ assert.equal(r.coverageReceipt?.fetchedCount,0);
+ assert.equal(r.pushAttempts,0);
+ assert.ok(r.failures.length);
 });
