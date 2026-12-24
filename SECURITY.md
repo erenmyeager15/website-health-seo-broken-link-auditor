@@ -47,6 +47,8 @@ To completely defeat DNS rebinding:
 
 ## 3. Scope Boundaries & Robots.txt Enforcement
 
+- **Bounded developer demo:** Subject to robots and safety controls, the explicitly scraping-permitted Books to Scrape sandbox may be used only for the literal HTTPS homepage and unchanged exact quick-start effective input when the authorization checkbox is false. The guard rejects broader defaults, extra fields or changed targets before any source DNS/HTTP work. All other audits require explicit existing authorization.
+
 - **Authorized Origin Isolation**: Page, sitemap, redirect and link-status requests stay on the starting URL's exact origin. Subdomains and other origins are not requested. Exact URL-list mode additionally confines page requests to explicitly selected URLs; robots policy is the only HTTP request outside the page list. There are no sitemap, link-status, PageSpeed or redirect follow-up requests in that mode.
 - **Fail-closed `robots.txt` policy**: The crawler automatically fetches and parses `robots.txt` (`Disallow`/`Allow` directives for `WebsiteHealthSEOBrokenLinkAuditor` and `*`). Users have no configuration option to disable robots enforcement. Unverified, malformed or refused retrieval denies requests; a genuine 404 or 410 is treated as absent.
 - **Safe Sitemap Parsing**: XML sitemaps are parsed with entity processing disabled. Production runs cap the graph at 10 sitemap files, 10 MiB total XML, and at most `maxPages * 20` URLs (up to 5,000).

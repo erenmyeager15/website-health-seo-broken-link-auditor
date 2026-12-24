@@ -2,6 +2,7 @@ import { URL } from 'node:url';
 import net from 'node:net';
 import { getDomain } from 'tldts';
 import { isBlockedDomain } from './blocklist.js';
+import { isExactSandboxDemoInput } from './demo-input.js';
 
 const blockedIpv4Ranges = new net.BlockList();
 const blockedIpv6Ranges = new net.BlockList();
@@ -46,29 +47,15 @@ for (const [address, prefix] of [
 }
 
 /**
- * Checks if the given URL is the built-in example.com demo domain.
+ * An explicit true checkbox confirms existing authorization for a normal
+ * audit; false or omitted is only supported for the exact bounded demo.
  */
-export function isExampleComDemo(urlStr: string): boolean {
-  try {
-    const u = new URL(urlStr);
-    const host = u.hostname.toLowerCase().replace(/\.$/, '');
-    return host === 'example.com' || host === 'www.example.com';
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Validates startUrl authorization check (`confirmAuthorizedUse`).
- */
-export function validateAuthorization(startUrl: string, confirmAuthorizedUse: boolean): void {
-  if (!confirmAuthorizedUse && !isExampleComDemo(startUrl)) {
-    throw new Error(
-      `Unauthorized: confirmAuthorizedUse=true is required for auditing this target. ` +
-      `Checking the box confirms existing authorization to scan the target website; it does not grant permission. ` +
-      `Only the built-in demo domain example.com may be audited without checking this option.`
-    );
-  }
+export function validateAuthorization(input:unknown):void {
+  if(input&&typeof input==='object'&&!Array.isArray(input)
+    &&Object.hasOwn(input,'confirmAuthorizedUse')
+    &&(input as Record<string,unknown>).confirmAuthorizedUse===true)return;
+  if(isExactSandboxDemoInput(input))return;
+  throw new Error('Unauthorized: confirmAuthorizedUse=true is required for auditing this target or modified scope. The unchecked quick-start is limited to the exact one-page Books to Scrape sandbox prefill; checking the box confirms existing permission and does not grant it.');
 }
 
 /**

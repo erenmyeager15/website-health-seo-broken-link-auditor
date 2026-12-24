@@ -9,7 +9,7 @@
   "output": "./output_schema.json",
   "readme": "../README.md",
   "exampleRunInput": {
-    "body": "{\"startUrl\":\"https://example.com\",\"confirmAuthorizedUse\":false,\"maxPages\":1,\"maxCrawlDepth\":0,\"maxLinksPerPage\":25,\"checkExternalLinks\":false,\"maxExternalLinks\":0,\"includePerformance\":false,\"maxPerformancePages\":1,\"compareWithPreviousRun\":false,\"generateHtmlReport\":true,\"generatePdfReport\":false,\"generateCsvReport\":true,\"failOnSeverity\":\"none\"}",
+    "body": "{\"startUrl\":\"https://books.toscrape.com/\",\"confirmAuthorizedUse\":false,\"crawlMode\":\"exact_url_list\",\"priorityUrls\":[],\"maxPages\":1,\"maxCrawlDepth\":0,\"maxLinksPerPage\":25,\"maxInternalLinks\":0,\"checkExternalLinks\":false,\"maxExternalLinks\":0,\"crawlSitemap\":false,\"includePerformance\":false,\"maxPerformancePages\":1,\"compareWithPreviousRun\":false,\"generateHtmlReport\":true,\"generatePdfReport\":false,\"generateCsvReport\":true,\"failOnSeverity\":\"none\"}",
     "contentType": "application/json; charset=utf-8"
   },
   "categories": ["DEVELOPER_TOOLS", "SEO_TOOLS", "AUTOMATION"],

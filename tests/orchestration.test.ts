@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import type { AuditSummary, BaselineStore, PageAuditRecord } from '../src/types.js';
 import type { CrawlCoverageReceipt } from '../src/crawler/coverage-ledger.js';
 
-interface FixtureResult { rows: PageAuditRecord[]; summary?: AuditSummary; baseline?: BaselineStore; failures: string[]; requests: string[]; html?: string; coverageReceipt?:CrawlCoverageReceipt; pushAttempts?:number;baselineWrites?:number }
+interface FixtureResult { rows: PageAuditRecord[]; summary?: AuditSummary; baseline?: BaselineStore; failures: string[]; requests: string[]; html?: string; coverageReceipt?:CrawlCoverageReceipt; pushAttempts?:number;baselineWrites?:number;dnsLookups?:string[] }
 async function runFixture(scenario: string, baseline?: BaselineStore): Promise<FixtureResult> {
   const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(new URL('./fixtures/actor-harness.js', import.meta.url))], {
     env: { ...process.env, APIFY_IS_AT_HOME: '0', SEO_DEBUG_SCENARIO: scenario,
@@ -393,4 +393,47 @@ test('Strict single paid page with observed SDK aggregate shape produces one con
  assert.equal(r.coverageReceipt?.urls[0].chargedCount,1);
  assert.equal(r.summary?.coverage?.confirmedChargedEvents,1);
  assert.equal(r.summary?.coverage?.auditStatus,'complete');
+});
+
+test('Unchanged native sandbox prefill and filled schema defaults audit exactly one page without user consent override',async()=>{
+ for(const scenario of ['sandbox-prefill','sandbox-filled-defaults']){
+  const r=await runFixture(scenario);
+  assert.deepEqual(r.failures,[],scenario);
+  assert.deepEqual(r.requests,['https://books.toscrape.com/robots.txt','https://books.toscrape.com/']);
+  assert.ok(r.dnsLookups?.every(host=>host==='books.toscrape.com'));
+  assert.equal(r.rows.length,1);
+  assert.equal(r.pushAttempts,1);
+  assert.equal(r.coverageReceipt?.mode,'exact_url_list');
+  assert.equal(r.coverageReceipt?.status,'complete');
+  assert.equal(r.coverageReceipt?.plannedCount,1);
+  assert.equal(r.coverageReceipt?.confirmedChargedEvents,1);
+  assert.equal(r.coverageReceipt?.urls[0].chargedCount,1);
+  assert.equal(r.summary?.ciPassed,true);
+  assert.equal(r.summary?.baselineSaved,false);
+  assert.equal(r.baselineWrites,0);
+ }
+});
+test('Sandbox target variation, unknown field or omitted broader-default field stop before DNS HTTP and billing',async()=>{
+ for(const scenario of ['sandbox-changed-target','sandbox-unknown-input','sandbox-broader-default']){
+  const r=await runFixture(scenario);
+  assert.match(r.failures[0],/Unauthorized/);
+  assert.equal(r.rows.length,0);
+  assert.deepEqual(r.dnsLookups,[]);
+  assert.deepEqual(r.requests,[]);
+  assert.equal(r.pushAttempts,0);
+  assert.equal(r.baselineWrites,0);
+ }
+});
+test('Sandbox prefill robots denial source refusal and zero budget never charge a blocked page or retry',async()=>{
+ const zero=await runFixture('sandbox-zero-budget');
+ assert.equal(zero.rows.length,0);assert.deepEqual(zero.dnsLookups,[]);assert.deepEqual(zero.requests,[]);
+ assert.equal(zero.pushAttempts,0);assert.equal(zero.coverageReceipt?.outcomes['budget-stopped'],1);
+ const robots=await runFixture('sandbox-robots-denied');
+ assert.deepEqual(robots.requests,['https://books.toscrape.com/robots.txt']);
+ assert.equal(robots.coverageReceipt?.outcomes.blocked,1);assert.equal(robots.pushAttempts,0);
+ const refused=await runFixture('sandbox-refused');
+ assert.deepEqual(refused.requests,['https://books.toscrape.com/robots.txt','https://books.toscrape.com/']);
+ assert.equal(refused.coverageReceipt?.outcomes.blocked,1);assert.equal(refused.coverageReceipt?.urls[0].httpStatus,403);
+ assert.equal(refused.pushAttempts,0);
+ assert.ok(zero.failures.length&&robots.failures.length&&refused.failures.length);
 });

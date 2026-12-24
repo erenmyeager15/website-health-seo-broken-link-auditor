@@ -50,14 +50,10 @@ async function persistCoverage():Promise<void>{
 }
 
 try {
-  const rawInput = await Actor.getInput<ActorInput>() ?? {
-    startUrl: 'https://example.com',
-    confirmAuthorizedUse: false,
-  };
-
-  if (!rawInput.startUrl) throw new Error('startUrl parameter is required.');
+  const rawInput = await Actor.getInput<ActorInput>();
+  if (!rawInput || !rawInput.startUrl) throw new Error('Input with startUrl is required. Use the exact quick-start or confirm an authorized target.');
+  validateAuthorization(rawInput);
   const { url: startUrlObject, registrableDomain } = validateUrlSafety(rawInput.startUrl);
-  validateAuthorization(startUrlObject.href, rawInput.confirmAuthorizedUse === true);
   const startOrigin = startUrlObject.origin;
 
   const requestedMaxPages = clamp(rawInput.maxPages ?? 25, 1, 250);

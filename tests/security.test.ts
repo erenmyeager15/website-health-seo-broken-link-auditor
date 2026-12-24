@@ -1,7 +1,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { AUDIT_INPUT_DEFAULTS, SANDBOX_DEMO_INPUT, isExactSandboxDemoInput } from '../src/security/demo-input.js';
 import {
-  isExampleComDemo,
   validateAuthorization,
   isPrivateOrBlockedIp,
   validateUrlSafety,
@@ -13,18 +14,55 @@ import { secureLookupHook } from '../src/security/dns-guard.js';
 
 describe('Security & SSRF Protections', () => {
   test('Authorization boundary requirements', () => {
-    assert.equal(isExampleComDemo('https://example.com'), true);
-    assert.equal(isExampleComDemo('http://www.example.com/path'), true);
-    assert.equal(isExampleComDemo('https://attacker.com'), false);
+    assert.doesNotThrow(() => validateAuthorization(SANDBOX_DEMO_INPUT));
+    assert.throws(() => validateAuthorization({startUrl:'https://example.com',confirmAuthorizedUse:false}), /Unauthorized: confirmAuthorizedUse=true is required/);
+    assert.throws(() => validateAuthorization({startUrl:'https://customer-site.com',confirmAuthorizedUse:false}), /Unauthorized: confirmAuthorizedUse=true is required/);
+    assert.doesNotThrow(() => validateAuthorization({startUrl:'https://customer-site.com',confirmAuthorizedUse:true}));
+  });
 
-    // Should pass for example.com without confirmAuthorizedUse
-    assert.doesNotThrow(() => validateAuthorization('https://example.com', false));
+  test('Actual Actor schema prefill and schema-filled effective defaults match the narrow sandbox contract',()=>{
+    const schema=JSON.parse(readFileSync('.actor/INPUT_SCHEMA.json','utf8')) as {properties:Record<string,Record<string,unknown>>};
+    const props=Object.entries(schema.properties);
+    const prefill:Record<string,unknown>=Object.fromEntries(props.filter(([,v])=>Object.hasOwn(v,'prefill')).map(([k,v])=>[k,v.prefill]));
+    const defaults:Record<string,unknown>=Object.fromEntries(props.filter(([,v])=>Object.hasOwn(v,'default')).map(([k,v])=>[k,v.default]));
+    assert.deepEqual(prefill,SANDBOX_DEMO_INPUT);
+    assert.deepEqual({...defaults,priorityUrls:[]},AUDIT_INPUT_DEFAULTS);
+    assert.equal(defaults.confirmAuthorizedUse,false);
+    assert.equal(defaults.crawlMode,'website');
+    assert.equal(isExactSandboxDemoInput(prefill),true);
+    assert.equal(isExactSandboxDemoInput({...defaults,...prefill}),true);
+    const safeOmissions:Record<string,unknown>={...prefill};
+    for(const key of ['confirmAuthorizedUse','priorityUrls','checkExternalLinks','crawlSitemap','includePerformance','maxPerformancePages','generateHtmlReport','generatePdfReport','generateCsvReport','failOnSeverity'])delete safeOmissions[key];
+    assert.equal(isExactSandboxDemoInput(safeOmissions),true);
+    for(const key of ['startUrl','crawlMode','maxPages','maxCrawlDepth','maxLinksPerPage','maxInternalLinks','maxExternalLinks','compareWithPreviousRun']){
+      const altered:Record<string,unknown>={...prefill};delete altered[key];
+      assert.equal(isExactSandboxDemoInput(altered),false,key);
+      assert.throws(()=>validateAuthorization(altered),/Unauthorized/);
+    }
+  });
 
-    // Should throw for non-example domain without confirmAuthorizedUse
-    assert.throws(() => validateAuthorization('https://customer-site.com', false), /Unauthorized: confirmAuthorizedUse=true is required/);
-
-    // Should pass for non-example domain WITH confirmAuthorizedUse
-    assert.doesNotThrow(() => validateAuthorization('https://customer-site.com', true));
+  test('Any changed literal target, scope, unknown input, or malformed authorization rejects unchecked sandbox use',()=>{
+    const variants:Record<string,unknown>[]=[
+      {startUrl:'https://books.toscrape.com'},{startUrl:'http://books.toscrape.com/'},
+      {startUrl:'https://books.toscrape.com/?x=1'},{startUrl:'https://books.toscrape.com/#x'},
+      {startUrl:'https://books.toscrape.com/catalogue/page-2.html'},
+      {startUrl:'https://other.toscrape.com/'},{startUrl:'https://books.toscrape.com:443/'},
+      {startUrl:'https://name:fixture-secret@books.toscrape.com/'},{startUrl:'https://example.com/'},
+      {priorityUrls:['https://books.toscrape.com/']},{priorityUrls:null},{maxPages:2},{maxCrawlDepth:1},
+      {maxLinksPerPage:26},{maxInternalLinks:1},{maxExternalLinks:1},{checkExternalLinks:true},
+      {crawlMode:'website'},{crawlMode:'url_list'},{crawlSitemap:true},{includePerformance:true},
+      {maxPerformancePages:2},{pageSpeedApiKey:'fixture-placeholder'},{compareWithPreviousRun:true},
+      {baselineKey:'fixture'},{proxyConfiguration:{useApifyProxy:true}},{proxy:true},{unexpected:false},
+      {agencyName:'other'},{generatePdfReport:true},{failOnSeverity:'error'},{confirmAuthorizedUse:'true'},
+      {confirmAuthorizedUse:null},{maxPages:'1'},{maxPages:null},
+    ];
+    for(const change of variants){const input={...SANDBOX_DEMO_INPUT,...change};
+      assert.equal(isExactSandboxDemoInput(input),false,JSON.stringify(change));
+      assert.throws(()=>validateAuthorization(input),/Unauthorized/);
+    }
+    assert.equal(isExactSandboxDemoInput(null),false);
+    assert.throws(()=>validateAuthorization(undefined),/Unauthorized/);
+    assert.doesNotThrow(()=>validateAuthorization({...SANDBOX_DEMO_INPUT,startUrl:'https://authorized-client.example/',confirmAuthorizedUse:true}));
   });
 
   test('Protocol, credential, and port restrictions', () => {

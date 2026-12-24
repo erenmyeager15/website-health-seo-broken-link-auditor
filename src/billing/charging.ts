@@ -24,6 +24,15 @@ export function interpretPagePushResult(
   return { success, limitReached };
 }
 
+/** The SDK may overcharge by one when called past its limit; never call
+ * pushData after any invalid or exhausted fresh named capacity. Infinity is
+ * documented/expected for unrestricted or free event capacity. */
+function namedPageCapacity(manager:ReturnType<typeof Actor.getChargingManager>):number {
+  const capacity=manager.calculateMaxEventChargeCountWithinLimit(PAGE_AUDITED_EVENT);
+  if(capacity===Infinity || Number.isSafeInteger(capacity)&&capacity>=0)return capacity;
+  throw new Error('Unable to confirm a valid page-event allowance.');
+}
+
 /** Returns the maximum number of paid page units that fit within the run budget. */
 export function getPageAuditAllowance(requestedPages: number): number {
   try {
@@ -32,7 +41,7 @@ export function getPageAuditAllowance(requestedPages: number): number {
     if (!pricing.isPayPerEvent || pricing.perEventPrices[PAGE_AUDITED_EVENT] === undefined) {
       return requestedPages;
     }
-    return Math.min(requestedPages, manager.calculateMaxEventChargeCountWithinLimit(PAGE_AUDITED_EVENT));
+    return Math.min(requestedPages, namedPageCapacity(manager));
   } catch (error) {
     log.warning(`Unable to determine the PPE page allowance: ${(error as Error).message}`);
     return 0;
@@ -57,15 +66,13 @@ export async function atomicPushAndChargePage(
     const manager = Actor.getChargingManager();
     const pricing = manager.getPricingInfo();
     const isPricedEvent = pricing.isPayPerEvent && pricing.perEventPrices[PAGE_AUDITED_EVENT] !== undefined;
-    if (isPricedEvent && manager.calculateMaxEventChargeCountWithinLimit(PAGE_AUDITED_EVENT) < 1) {
-      return { success: false, limitReached: true };
-    }
     // Apify 3.7.2 aggregates the explicit page and synthetic default-dataset
     // item charge results. Only the named page event belongs in page receipts.
     // The actor's dataset writes are sequential; no other page writer runs
     // between these two per-event counters.
     const before = isPricedEvent ? manager.getChargedEventCount(PAGE_AUDITED_EVENT) : 0;
     if (!Number.isSafeInteger(before) || before < 0) throw new Error('Unable to confirm the starting page-event counter.');
+    if (isPricedEvent && namedPageCapacity(manager) < 1) return { success:false,limitReached:true };
     const result = await Actor.pushData(record, PAGE_AUDITED_EVENT);
     const after = isPricedEvent ? manager.getChargedEventCount(PAGE_AUDITED_EVENT) : 0;
     const pageChargeCount = after - before;

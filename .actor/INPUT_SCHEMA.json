@@ -9,12 +9,12 @@
       "type": "string",
       "description": "The initial URL to start auditing. Must be HTTP or HTTPS.",
       "editor": "textfield",
-      "prefill": "https://example.com"
+      "prefill": "https://books.toscrape.com/"
     },
     "confirmAuthorizedUse": {
       "title": "Confirm Authorized Use",
       "type": "boolean",
-      "description": "I confirm that I own or have explicit authorization to audit the target website. Checking this box confirms existing authorization; it does not create permission. Mandatory for all domains except example.com.",
+      "description": "I confirm that I own or have explicit authorization to audit the target website. Checking this box confirms existing authorization; it does not create permission. Required for every changed target or audit scope. Only the unchanged exact one-page Books to Scrape developer-sandbox quick-start can run unchecked.",
       "default": false,
       "prefill": false
     },
@@ -67,7 +67,8 @@
       "description": "Cap unique internal targets checked beyond pages already crawled. Default 200; zero checks only already-crawled targets. Unchecked links are disclosed in report coverage.",
       "minimum": 0,
       "maximum": 2000,
-      "default": 200
+      "default": 200,
+      "prefill": 0
     },
     "crawlMode": {
       "sectionCaption": "Agency workflow and priority pages",
@@ -77,7 +78,7 @@
       "enum": ["website", "url_list", "exact_url_list"],
       "enumTitles": ["Website crawl", "Selected pages with link checks", "Exact URL list (strict coverage)"],
       "default": "website",
-      "prefill": "website"
+      "prefill": "exact_url_list"
     },
     "priorityUrls": {
       "title": "Priority client landing pages",
@@ -85,13 +86,15 @@
       "description": "Up to 50 absolute URLs sharing the starting URL's authorized origin (same scheme, host and port). These pages are queued ahead of discovered links and influence fix ordering. The maximum-pages budget still applies.",
       "editor": "stringList",
       "items": { "type": "string" },
-      "maxItems": 50
+      "maxItems": 50,
+      "prefill": []
     },
     "crawlSitemap": {
       "title": "Include pages discovered in sitemaps",
       "type": "boolean",
       "description": "In website mode, queue sitemap URLs after selected priority pages, before link discovery. Helps inspect unlinked pages within the same page and robots limits.",
-      "default": false
+      "default": false,
+      "prefill": false
     },
     "agencyName": {
       "title": "Agency name on reports",
@@ -178,7 +181,8 @@
       "description": "If set, the run will exit with failure (ciPassed=false) if any issue meets or exceeds this severity.",
       "enum": ["none", "error", "critical"],
       "enumTitles": ["None (always pass unless fatal error)", "Error or Critical", "Critical only"],
-      "default": "none"
+      "default": "none",
+      "prefill": "none"
     }
   },
   "required": ["startUrl", "confirmAuthorizedUse"]

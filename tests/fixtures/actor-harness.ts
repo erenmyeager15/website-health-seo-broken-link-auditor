@@ -6,7 +6,7 @@ import https from 'node:https';
 import tls from 'node:tls';
 import http from 'node:http';
 import { gzipSync, brotliCompressSync } from 'node:zlib';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { Actor, log } from 'apify';
 import { Configuration } from '@crawlee/basic';
 import { MemoryStorage } from '@crawlee/memory-storage';
@@ -16,14 +16,27 @@ const config = Configuration.getGlobalConfig();
 config.set('storageClient', new MemoryStorage({ persistStorage: false, localDataDirectory: process.env.SEO_DEBUG_STORAGE_DIR }));
 config.set('purgeOnStart', false);
 log.setLevel(log.LEVELS.OFF);
-const input: ActorInput = {
-  startUrl: 'https://example.com/', confirmAuthorizedUse: false, crawlMode: 'url_list',
+// All non-demo synthetic fixture targets have explicit fixture authorization.
+let input: ActorInput = {
+  startUrl: 'https://example.com/', confirmAuthorizedUse: true, crawlMode: 'url_list',
   priorityUrls: ['https://example.com/?page=1', 'https://example.com/?page=2'],
   maxPages: 3, maxCrawlDepth: 0, maxInternalLinks: 0, includePerformance: false,
   compareWithPreviousRun: true, baselineKey: 'budget-fixture',
   generateHtmlReport: false, generatePdfReport: false, generateCsvReport: false,
 };
 const scenario = process.env.SEO_DEBUG_SCENARIO;
+const sandboxScenario=Boolean(scenario?.startsWith('sandbox-'));
+if(sandboxScenario){
+  const schema=JSON.parse(readFileSync('.actor/INPUT_SCHEMA.json','utf8')) as {properties:Record<string,Record<string,unknown>>};
+  const props=Object.entries(schema.properties);
+  const prefill=Object.fromEntries(props.filter(([,v])=>Object.hasOwn(v,'prefill')).map(([k,v])=>[k,v.prefill]));
+  const defaults=Object.fromEntries(props.filter(([,v])=>Object.hasOwn(v,'default')).map(([k,v])=>[k,v.default]));
+  input=(scenario==='sandbox-filled-defaults'?{...defaults,...prefill}:prefill) as unknown as ActorInput;
+  if(scenario==='sandbox-changed-target')input.startUrl='https://books.toscrape.com/?unexpected=1';
+  if(scenario==='sandbox-unknown-input')(input as unknown as Record<string,unknown>).proxyConfiguration={useApifyProxy:true};
+  if(scenario==='sandbox-broader-default')delete input.maxInternalLinks;
+}
+
 const exactTwenty = scenario === 'strict-twenty' || scenario === 'strict-twenty-budget';
 if(exactTwenty){
   input.startUrl='https://example.com/audit-00?utm_source=fixture&b=2&a=1';
@@ -83,6 +96,7 @@ if (scenario === 'trailing-links') {
 }
 if (scenario === 'page-redirect' || scenario === 'storage-failure') input.generateHtmlReport = true;
 let remaining = scenario === 'trimmed' ? 2 : scenario==='strict-twenty-budget'?3:(scenario==='strict-one-complete'||scenario==='strict-sdk-aggregate')?1:scenario==='strict-zero-allowance'?0:input.maxPages ?? 3;
+if(scenario==='sandbox-zero-budget')remaining=0;
 const rows: PageAuditRecord[] = [], failures: string[] = [];
 const output = new Map<string, unknown>();
 let baseline: BaselineStore | undefined = process.env.SEO_DEBUG_BASELINE
@@ -116,7 +130,7 @@ mock.method(Actor, 'pushData', async (record: PageAuditRecord) => {
   if (remaining < 1) throw new Error('Fixture budget exceeded.');
   rows.push(record);
   remaining--;
-  return { chargedCount: scenario==='strict-sdk-aggregate'?2:1, eventChargeLimitReached: remaining === 0, chargeableWithinLimit: { 'page-audited': remaining } };
+  return { chargedCount: scenario==='strict-sdk-aggregate'||sandboxScenario?2:1, eventChargeLimitReached: remaining === 0, chargeableWithinLimit: { 'page-audited': remaining } };
 });
 mock.method(Actor, 'openDataset', async () => ({ id: 'fixture-dataset' }));
 mock.method(Actor, 'openKeyValueStore', async (name?: string) => name ? baselineStore : {
@@ -124,13 +138,19 @@ mock.method(Actor, 'openKeyValueStore', async (name?: string) => name ? baseline
   getPublicUrl: (key: string) => `https://fixture.invalid/${key}`,
 });
 mock.method(Actor, 'setValue', async (key: string, value: unknown) => { output.set(key, value); });
-mock.method(dns, 'lookup', async () => scenario === 'dns-stall'
-  ? await new Promise(() => {}) : [{ address: '93.184.216.34', family: 4 }]);
+const dnsLookups:string[]=[];
+mock.method(dns, 'lookup', async (hostname:string) => {
+  dnsLookups.push(hostname);
+  return scenario==='dns-stall'?await new Promise(()=>{}):[{address:'93.184.216.34',family:4}];
+});
 const requests: string[] = [];
 mock.method(https, 'get', (url: URL) => { requests.push(url.href); throw new Error('No real optional network requests are permitted in this fixture.'); });
 mock.method(http, 'request', () => { throw new Error('Unexpected HTTP request in isolated fixture.'); });
 mock.method(https, 'request', (url: URL, options: { method?: string }, callback: (response: EventEmitter) => void) => {
   requests.push(url.href);
+  if(sandboxScenario&&(url.origin!=='https://books.toscrape.com'||!['/','/robots.txt'].includes(url.pathname)||url.search)){
+    throw new Error('Unexpected sandbox source request in isolated fixture');
+  }
   const request = new EventEmitter();
   Object.assign(request, {
     setTimeout() { return request; }, destroy() {},
@@ -144,6 +164,12 @@ mock.method(https, 'request', (url: URL, options: { method?: string }, callback:
           response.emit('data', body);
           response.emit('end');
         };
+        if(scenario==='sandbox-robots-denied'&&url.pathname==='/robots.txt'){
+          serve(403,Buffer.from('Denied'),{'content-length':'999999999','content-encoding':'gzip'});return;
+        }
+        if(scenario==='sandbox-refused'&&url.pathname==='/'){
+          serve(403,Buffer.from('Denied'),{'content-length':'999999999','content-encoding':'gzip'});return;
+        }
         if(exactTwenty){
           if(url.pathname==='/robots.txt'){
             serve(200,Buffer.from('User-agent: *\nDisallow: /audit-05\nSitemap: https://example.com/sitemap.xml'),{'content-type':'text/plain'});
@@ -259,4 +285,4 @@ await import('../../src/main.js');
 if (process.env.SEO_DEBUG_REPORT_PATH && output.get('report.pdf')) {
   writeFileSync(process.env.SEO_DEBUG_REPORT_PATH, output.get('report.pdf') as Buffer);
 }
-process.stdout.write(`SEO_DEBUG_RESULT=${JSON.stringify({ rows, summary: output.get('OUTPUT'), coverageReceipt:output.get('CRAWL_COVERAGE'),baseline, baselineWrites, failures, requests,pushAttempts, html: output.get('report.html') })}\n`);
+process.stdout.write(`SEO_DEBUG_RESULT=${JSON.stringify({ rows, summary: output.get('OUTPUT'), coverageReceipt:output.get('CRAWL_COVERAGE'),baseline, baselineWrites, failures, requests,dnsLookups,pushAttempts, html: output.get('report.html') })}\n`);

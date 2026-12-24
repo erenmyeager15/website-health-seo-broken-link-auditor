@@ -8,7 +8,7 @@ import { Actor, log } from 'apify';
 import { hasNoindexDirective, readRobotsMeta, countMissingAlt, inferPageType } from '../src/audit/page-context.js';
 import { compareWithBaseline, createCoverageSignature, deriveBaselineKey, isBaselineComparable, hasVerifiedTlsCoverage, saveBaseline } from '../src/baseline/regression-tracker.js';
 import { enrichCollectedPages } from '../src/audit/enrichment.js';
-import { atomicPushAndChargePage } from '../src/billing/charging.js';
+import { atomicPushAndChargePage, getPageAuditAllowance } from '../src/billing/charging.js';
 import { buildFixQueue } from '../src/reports/fix-queue.js';
 import { generateFixQueueCsv, generateHtmlReportString } from '../src/reports/reporter.js';
 import { secureCheckUrlStatus, secureFetchPage, createSecureAgents, classifyTlsInspectionError } from '../src/security/dns-guard.js';
@@ -135,6 +135,40 @@ describe('Agency workflows and reliable comparisons', () => {
     assert.equal(manager.getChargedEventCount('apify-actor-start'),1);
     assert.deepEqual(await atomicPushAndChargePage(page('https://example.com/next')),{success:false,limitReached:true});
     assert.equal(stored.length,1);
+
+    const freshManager=new sdk.ChargingManager({ get:key=>configValues[key] }, {
+      run:()=>({charge:async (charge:{eventName:string;count:number})=>{charges.push(charge);}}),
+    });
+    await freshManager.init();
+    context.mock.method(Actor,'getChargingManager',()=>freshManager);
+    assert.equal(getPageAuditAllowance(1),1);
+    // A previously permitted page was planned, then another confirmed event
+    // used its budget before the next dataset push. The SDK itself would
+    // deliberately overcharge if called, so make sure it is never called.
+    await freshManager.charge({eventName:'page-audited',count:1});
+    assert.equal(freshManager.calculateMaxEventChargeCountWithinLimit('page-audited'),0);
+    const storedBefore=stored.length,chargesBefore=charges.length;
+    assert.deepEqual(await atomicPushAndChargePage(page('https://example.com/stale-planned')), {success:false,limitReached:true});
+    assert.equal(stored.length,storedBefore);
+    assert.equal(charges.length,chargesBefore);
+  });
+
+  test('Invalid named capacities fail before planning or writing a page',async(context)=>{
+    context.mock.method(log,'warning',()=>{});
+    context.mock.method(log,'error',()=>{});
+    let capacity=NaN;let pushes=0;
+    context.mock.method(Actor,'getChargingManager',()=>({
+      getPricingInfo:()=>({isPayPerEvent:true,perEventPrices:{'page-audited':0.005}}),
+      calculateMaxEventChargeCountWithinLimit:()=>capacity,getChargedEventCount:()=>0,
+    }));
+    context.mock.method(Actor,'pushData',async()=>{pushes++;throw new Error('Unexpected push');});
+    for(const invalid of [NaN,-1,0.5,-Infinity]){
+      capacity=invalid;assert.equal(getPageAuditAllowance(1),0);
+      assert.deepEqual(await atomicPushAndChargePage(page(input.startUrl)),{success:false,limitReached:false});
+    }
+    capacity=0;assert.equal(getPageAuditAllowance(1),0);
+    assert.deepEqual(await atomicPushAndChargePage(page(input.startUrl)),{success:false,limitReached:true});
+    assert.equal(pushes,0);
   });
 
   test('Inconsistent or rejected SDK event counters do not confirm a paid page receipt', async (context) => {

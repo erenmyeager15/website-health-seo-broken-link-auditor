@@ -2,7 +2,7 @@
   "actId": "6Zr3MuFWdIZHvc0b8",
   "name": "quick-one-page-website-audit",
   "title": "Quick one-page website SEO audit",
-  "description": "Audit one public webpage for technical SEO, link, indexability, TLS, and security-header issues, then generate structured, HTML, and CSV reports.",
+  "description": "Audit the exact developer-authorized Books to Scrape sandbox homepage and generate structured, HTML and CSV reports. No other page requests.",
   "options": {
     "build": "latest",
     "timeoutSecs": 300,
@@ -12,13 +12,17 @@
     "restartOnError": false
   },
   "input": {
-    "startUrl": "https://example.com",
+    "startUrl": "https://books.toscrape.com/",
     "confirmAuthorizedUse": false,
+    "crawlMode": "exact_url_list",
+    "priorityUrls": [],
     "maxPages": 1,
     "maxCrawlDepth": 0,
     "maxLinksPerPage": 25,
+    "maxInternalLinks": 0,
     "checkExternalLinks": false,
     "maxExternalLinks": 0,
+    "crawlSitemap": false,
     "includePerformance": false,
     "maxPerformancePages": 1,
     "compareWithPreviousRun": false,

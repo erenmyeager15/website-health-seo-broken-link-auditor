@@ -23,29 +23,34 @@ Optional Google PageSpeed Insights provides lab and available field metrics. The
 
 Missing or failed PageSpeed measurements are explicitly skipped; unavailable scores and timings stay unknown. TLS and PageSpeed checks run after pages are collected, so an optional inspection failure preserves page results. Network deadlines cover DNS, redirects, and streamed responses, including servers that keep sending small chunks.
 
-## Start with a safe one-page demo
+## Start with the exact one-page sandbox demo
 
-[Run the public example](https://apify.com/fascinating_lentil/website-health-seo-broken-link-auditor/examples/quick-one-page-website-audit), or use this input:
+[Books to Scrape](https://toscrape.com/) is expressly provided by its owner for developers validating scraping tools. The unchanged quick-start below audits only its literal HTTPS homepage, after checking its same-origin robots policy. It does not probe additional links, follow redirects, fetch sitemaps, use PageSpeed or write a baseline. The consent checkbox stays false: this sandbox's published permission covers this bounded demo, not arbitrary websites.
 
 ```json
 {
-  "startUrl": "https://example.com",
+  "startUrl": "https://books.toscrape.com/",
   "confirmAuthorizedUse": false,
+  "crawlMode": "exact_url_list",
+  "priorityUrls": [],
   "maxPages": 1,
   "maxCrawlDepth": 0,
+  "maxLinksPerPage": 25,
+  "maxInternalLinks": 0,
   "checkExternalLinks": false,
-  "maxInternalLinks": 25,
+  "maxExternalLinks": 0,
+  "crawlSitemap": false,
+  "includePerformance": false,
+  "maxPerformancePages": 1,
   "compareWithPreviousRun": false,
-  "agencyName": "Your agency",
-  "clientName": "One-page demo",
-  "brandColor": "#2563eb",
   "generateHtmlReport": true,
-  "generatePdfReport": true,
-  "generateCsvReport": true
+  "generatePdfReport": false,
+  "generateCsvReport": true,
+  "failOnSeverity": "none"
 }
 ```
 
-For a real client website, replace the URL and confirm authorization you already have.
+Leave the exact prefill unchanged for the sandbox demo. If you change the URL, scope, or other input, confirm the authorization you already have. The checkbox is never automatically enabled. The agency-priority example is a template: replace its reserved placeholder URL with a client site you are authorized to audit and explicitly confirm that permission before running.
 
 ## Agency workflows
 
@@ -79,7 +84,7 @@ Set maximum cost in Apify run options. Page requests are limited to the page eve
 | Field | Default / limit | Purpose |
 | --- | --- | --- |
 | `startUrl` | Required HTTP/HTTPS URL | Authorized starting page |
-| `confirmAuthorizedUse` | `false` | Required for real targets; example.com demo is exempt |
+| `confirmAuthorizedUse` | `false` | Required for all targets and scope variations except the unchanged exact Books to Scrape quick-start |
 | `maxPages` | 25 / max 250 | Maximum page requests; skips or duplicate redirects can yield fewer records |
 | `maxCrawlDepth` | 3 / max 10 | Link depth in website mode |
 | `maxLinksPerPage` | 100 / max 500 | Bounded link extraction |
@@ -139,7 +144,7 @@ Exactly spending the allowance on the final requested page does not make an othe
 
 ## Authorization, controls, and limitations
 
-Audit websites you own or have explicit prior authorization to inspect. `confirmAuthorizedUse` confirms existing permission. Recursive crawling, redirect hops, sitemaps and direct link probes stay on the authorized starting origin. External-origin targets, including subdomains, are disclosed but not requested; the older external-check input remains for compatibility.
+Audit websites you own or have explicit prior authorization to inspect. `confirmAuthorizedUse` confirms existing permission. Only the literal Books to Scrape quick-start with its exact effective bounded input can run without the checkbox; defaults equivalent to its explicit safe values may be omitted, but unknown keys, altered scope, or broader generic defaults never qualify. Recursive crawling, redirect hops, sitemaps and direct link probes stay on the authorized starting origin. External-origin targets, including subdomains, are disclosed but not requested; the older external-check input remains for compatibility.
 
 Robots.txt applies before page requests, redirect hops, sitemap requests, and link checks. A genuine 404 or 410 robots file permits crawling; unreadable, unverified, restricted or other unexpected robots responses conservatively deny requests. Exact mode never follows policy redirects. Private infrastructure, URL credentials, unsafe ports, unsafe DNS results, and unsafe redirects are blocked. HTTP bodies, sitemap traversal, depth, and link counts are bounded.
 
