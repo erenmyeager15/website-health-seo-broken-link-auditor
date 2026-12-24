@@ -1,6 +1,8 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { load } from 'cheerio';
 import { Actor, log } from 'apify';
 import { hasNoindexDirective, readRobotsMeta, countMissingAlt, inferPageType } from '../src/audit/page-context.js';
@@ -76,6 +78,7 @@ describe('Agency workflows and reliable comparisons', () => {
     context.mock.method(Actor, 'getChargingManager', () => ({
       getPricingInfo: () => ({ isPayPerEvent: true, perEventPrices: { 'page-audited': 0.005 } }),
       calculateMaxEventChargeCountWithinLimit: () => remaining,
+      getChargedEventCount: (name: string) => name === 'page-audited' ? pushes : 0,
     }));
     context.mock.method(Actor, 'pushData', async () => {
       pushes++;
@@ -88,6 +91,73 @@ describe('Agency workflows and reliable comparisons', () => {
     assert.deepEqual(await atomicPushAndChargePage(page(input.startUrl)), { success: true, limitReached: true, chargedCount: 1 });
     assert.deepEqual(await atomicPushAndChargePage(page('https://example.com/next')), { success: false, limitReached: true });
     assert.equal(pushes, 1);
+  });
+
+  test('Installed Apify SDK aggregates synthetic default item and page charges, but receipt counts the named page event only', async (context) => {
+    // Actual installed SDK 3.7.2 charging implementation, synthetic config and
+    // fake platform client. Its explicit push helper merges both events.
+    const require = createRequire(import.meta.url);
+    type Manager = ReturnType<typeof Actor.getChargingManager>;
+    type PushResult = Awaited<ReturnType<typeof Actor.pushData>>;
+    const sdk = require(join(dirname(require.resolve('apify')), 'charging.js')) as {
+      ChargingManager: new (configuration: { get: (key: string) => unknown }, client: unknown) => Manager;
+      pushDataAndCharge: (opts: { chargingManager: Manager; items: PageAuditRecord; eventName: string;
+        isDefaultDataset: boolean; pushFn: (item: PageAuditRecord) => Promise<void> }) => Promise<PushResult>;
+    };
+    const configValues: Record<string, unknown> = {
+      isAtHome: true, actorRunId: 'fixture', maxTotalChargeUsd: 0.01, useChargingLogDataset: false,
+      testPayPerEvent: false, purgeOnStart: false,
+      actorPricingInfo: JSON.stringify({ pricingModel: 'PAY_PER_EVENT', pricingPerEvent: { actorChargeEvents: {
+        'apify-actor-start': { eventPriceUsd: 0.00005, eventTitle: 'Start' },
+        'page-audited': { eventPriceUsd: 0.005, eventTitle: 'Page' },
+      } } }),
+      chargedEventCounts: JSON.stringify({ 'apify-actor-start': 1, 'page-audited': 0 }),
+    };
+    const charges: {eventName: string; count: number}[] = [];
+    const manager = new sdk.ChargingManager({ get: (key) => configValues[key] }, {
+      run: () => ({ charge: async (charge: {eventName:string;count:number}) => { charges.push(charge); } }),
+    });
+    await manager.init();
+    const stored: PageAuditRecord[] = [];
+    let rawResult: PushResult | undefined;
+    context.mock.method(Actor, 'getChargingManager', () => manager);
+    context.mock.method(Actor, 'pushData', async (record: PageAuditRecord, eventName: string) => {
+      rawResult = await sdk.pushDataAndCharge({ chargingManager: manager, items:record, eventName,
+        isDefaultDataset:true, pushFn: async (item) => { stored.push(item); } });
+      return rawResult;
+    });
+    assert.deepEqual(await atomicPushAndChargePage(page(input.startUrl)), { success:true,limitReached:true,chargedCount:1 });
+    assert.equal(rawResult?.chargedCount,2);
+    assert.equal(stored.length,1);
+    assert.deepEqual(charges,[{eventName:'page-audited',count:1}]);
+    assert.equal(manager.getChargedEventCount('page-audited'),1);
+    assert.equal(manager.getChargedEventCount('apify-default-dataset-item'),1);
+    assert.equal(manager.getChargedEventCount('apify-actor-start'),1);
+    assert.deepEqual(await atomicPushAndChargePage(page('https://example.com/next')),{success:false,limitReached:true});
+    assert.equal(stored.length,1);
+  });
+
+  test('Inconsistent or rejected SDK event counters do not confirm a paid page receipt', async (context) => {
+    context.mock.method(log,'error',()=>{});
+    let pageCount=0;let wrongDelta=0;let reject=false;let aggregate=2;
+    context.mock.method(Actor,'getChargingManager',()=>({
+      getPricingInfo:()=>({isPayPerEvent:true,perEventPrices:{'page-audited':0.005}}),
+      calculateMaxEventChargeCountWithinLimit:()=>1,
+      getChargedEventCount:()=>pageCount,
+    }));
+    context.mock.method(Actor,'pushData',async()=>{
+      pageCount+=wrongDelta;
+      if(reject)throw new Error('Synthetic charge confirmation failure');
+      return {eventChargeLimitReached:false,chargedCount:aggregate,chargeableWithinLimit:{'page-audited':1}};
+    });
+    for(const delta of [0,2,-1]){
+      pageCount=3;wrongDelta=delta;
+      assert.deepEqual(await atomicPushAndChargePage(page(input.startUrl)),{success:false,limitReached:false});
+    }
+    pageCount=0;wrongDelta=0;aggregate=0;
+    assert.deepEqual(await atomicPushAndChargePage(page(input.startUrl)),{success:false,limitReached:false});
+    pageCount=0;wrongDelta=1;aggregate=2;reject=true;
+    assert.deepEqual(await atomicPushAndChargePage(page(input.startUrl)),{success:false,limitReached:false});
   });
 
   test('A failed baseline write cannot be reported saved and a zero-page audit never writes', async (context) => {

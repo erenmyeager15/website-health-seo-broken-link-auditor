@@ -381,3 +381,16 @@ test('Refused sitemap headers stop the origin before page or alternate sitemap p
  assert.equal(r.pushAttempts,0);
  assert.ok(r.failures.length);
 });
+
+test('Strict single paid page with observed SDK aggregate shape produces one confirmed page event',async()=>{
+ const r=await runFixture('strict-sdk-aggregate');
+ assert.deepEqual(r.failures,[]);
+ assert.equal(r.rows.length,1);
+ assert.equal(r.pushAttempts,1);
+ assert.equal(r.coverageReceipt?.plannedCount,1);
+ assert.equal(r.coverageReceipt?.savedCount,1);
+ assert.equal(r.coverageReceipt?.confirmedChargedEvents,1);
+ assert.equal(r.coverageReceipt?.urls[0].chargedCount,1);
+ assert.equal(r.summary?.coverage?.confirmedChargedEvents,1);
+ assert.equal(r.summary?.coverage?.auditStatus,'complete');
+});

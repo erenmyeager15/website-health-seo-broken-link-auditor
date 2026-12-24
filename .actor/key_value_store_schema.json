@@ -11,7 +11,7 @@
     },
     "crawlCoverage": {
       "title": "Terminal URL coverage receipts",
-      "description": "One terminal receipt per planned URL; available for completed and incomplete audits when storage is available.",
+      "description": "One terminal receipt per planned URL; includes confirmed page-audited events only; available for completed and incomplete audits when storage is available.",
       "key": "CRAWL_COVERAGE",
       "contentTypes": ["application/json"]
     },

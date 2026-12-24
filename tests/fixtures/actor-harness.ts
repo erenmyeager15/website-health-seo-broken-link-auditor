@@ -37,7 +37,7 @@ if(exactTwenty){
   input.includePerformance=true;
   input.generateHtmlReport=true;
 }
-const strictSingle=scenario==='strict-one-complete'||scenario==='strict-zero-allowance';
+const strictSingle=scenario==='strict-one-complete'||scenario==='strict-zero-allowance'||scenario==='strict-sdk-aggregate';
 const strictRefused=['strict-refused','strict-refused-oversize','strict-refused-invalid-body','strict-refused-407'].includes(scenario??'');
 if(strictSingle||strictRefused){
   input.crawlMode='exact_url_list';
@@ -82,7 +82,7 @@ if (scenario === 'trailing-links') {
   input.maxCrawlDepth = 1;
 }
 if (scenario === 'page-redirect' || scenario === 'storage-failure') input.generateHtmlReport = true;
-let remaining = scenario === 'trimmed' ? 2 : scenario==='strict-twenty-budget'?3:scenario==='strict-one-complete'?1:scenario==='strict-zero-allowance'?0:input.maxPages ?? 3;
+let remaining = scenario === 'trimmed' ? 2 : scenario==='strict-twenty-budget'?3:(scenario==='strict-one-complete'||scenario==='strict-sdk-aggregate')?1:scenario==='strict-zero-allowance'?0:input.maxPages ?? 3;
 const rows: PageAuditRecord[] = [], failures: string[] = [];
 const output = new Map<string, unknown>();
 let baseline: BaselineStore | undefined = process.env.SEO_DEBUG_BASELINE
@@ -105,6 +105,7 @@ mock.method(Actor, 'getInput', async () => input);
 mock.method(Actor, 'getChargingManager', () => ({
   getPricingInfo: () => ({ isPayPerEvent: true, perEventPrices: { 'page-audited': 0.005 } }),
   calculateMaxEventChargeCountWithinLimit: () => remaining,
+  getChargedEventCount: (name: string) => name==='page-audited'?rows.length:name==='apify-actor-start'?1:0,
 }));
 let pushAttempts = 0;
 mock.method(Actor, 'pushData', async (record: PageAuditRecord) => {
@@ -115,7 +116,7 @@ mock.method(Actor, 'pushData', async (record: PageAuditRecord) => {
   if (remaining < 1) throw new Error('Fixture budget exceeded.');
   rows.push(record);
   remaining--;
-  return { chargedCount: 1, eventChargeLimitReached: remaining === 0, chargeableWithinLimit: { 'page-audited': remaining } };
+  return { chargedCount: scenario==='strict-sdk-aggregate'?2:1, eventChargeLimitReached: remaining === 0, chargeableWithinLimit: { 'page-audited': remaining } };
 });
 mock.method(Actor, 'openDataset', async () => ({ id: 'fixture-dataset' }));
 mock.method(Actor, 'openKeyValueStore', async (name?: string) => name ? baselineStore : {

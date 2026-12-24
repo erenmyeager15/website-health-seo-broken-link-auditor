@@ -15,13 +15,19 @@ import {
 import type { AuditSummary, PageAuditRecord } from '../src/types.js';
 
 describe('Billing Safety & Reporting Summary', () => {
-  test('Owner PPE runs treat an unbilled stored row as successful', () => {
-    const result = interpretPagePushResult(true, {
+  test('Unpriced runs can store an unbilled row without a page event', () => {
+    const result = interpretPagePushResult(false, {
       eventChargeLimitReached: false,
       chargedCount: 0,
       chargeableWithinLimit: { 'page-audited': 100 },
     });
     assert.deepEqual(result, { success: true, limitReached: false });
+  });
+
+  test('Zero named events without a budget stop cannot confirm a registered PPE page', () => {
+    assert.deepEqual(interpretPagePushResult(true, {
+      eventChargeLimitReached:false,chargedCount:0,chargeableWithinLimit:{'page-audited':100},
+    }),{success:false,limitReached:false});
   });
 
   test('PPE budget trimming is not treated as a stored row', () => {

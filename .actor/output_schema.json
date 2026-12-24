@@ -19,7 +19,7 @@
     "crawlCoverage": {
       "type": "string",
       "title": "Terminal URL coverage receipts",
-      "description": "One terminal receipt per planned URL, including fetched, saved, blocked, skipped, failed, omitted and budget-stopped evidence and confirmed charges.",
+      "description": "One terminal receipt per planned URL, including fetched, saved, blocked, skipped, failed, omitted and budget-stopped evidence and confirmed page-audited events (excluding start and synthetic dataset events).",
       "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/CRAWL_COVERAGE"
     },
     "htmlReport": {

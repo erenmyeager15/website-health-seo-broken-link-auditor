@@ -108,7 +108,7 @@ The dataset contains one page-audit record per stored useful response, including
 The run Key-Value Store contains:
 
 - `OUTPUT`: totals, change counts, coverage, branding, fix queue, CI status, and artifact URLs.
-- `CRAWL_COVERAGE`: terminal receipts for every planned URL (`saved`, `omitted`, `failed`, `skipped`, `blocked`, `budget-stopped`), discovered/planned/fetched/saved counts and confirmed page-event charges. Saved 404/5xx/3xx or static-empty responses are useful status observations, not verified healthy pages. Confirmed events exclude ambiguous writes, which can require checking the platform's dataset and billing records.
+- `CRAWL_COVERAGE`: terminal receipts for every planned URL (`saved`, `omitted`, `failed`, `skipped`, `blocked`, `budget-stopped`), discovered/planned/fetched/saved counts and confirmed page-event charges. Saved 404/5xx/3xx or static-empty responses are useful status observations, not verified healthy pages. Confirmed events are only the sequentially confirmed named page-audited event count, excluding Actor-start and synthetic default-dataset-item events. Ambiguous writes are excluded and can require checking the platform's dataset and billing records.
 - `FIX_QUEUE`: grouped JSON fixes with rank, priority, recommended owner, affected URLs, and rationale.
 - `report.html`: branded client report when HTML or PDF output is enabled.
 - `report.pdf`: optional PDF report.
